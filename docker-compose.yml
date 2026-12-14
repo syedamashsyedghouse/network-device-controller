@@ -1,0 +1,14 @@
+services:
+  docker-test:
+    image: busybox:latest
+    container_name: docker-test
+    command: ["sh", "-c", "echo Docker environment is working && sleep 3600"]
+    networks:
+      - network-controller-net
+
+networks:
+  network-controller-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
