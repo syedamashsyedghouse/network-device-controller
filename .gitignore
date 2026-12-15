@@ -30,3 +30,9 @@ build/
 # Editors
 .vscode/
 .idea/
+
+# Python test and coverage files
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
