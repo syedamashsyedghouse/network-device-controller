@@ -68,3 +68,75 @@ def get_device_by_id(device_id):
 
     finally:
         connection.close()
+
+
+def update_device(device_id, device):
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            """
+            UPDATE devices
+            SET
+                device_name = ?,
+                management_ip = ?,
+                mac_address = ?,
+                ssid = ?,
+                vlan_id = ?,
+                location = ?,
+                device_type = ?
+            WHERE id = ?
+            """,
+            (
+                device["device_name"],
+                device["management_ip"],
+                device["mac_address"],
+                device["ssid"],
+                device["vlan_id"],
+                device["location"],
+                device["device_type"],
+                device_id
+            )
+        )
+
+        connection.commit()
+
+        return cursor.rowcount > 0
+
+    finally:
+        connection.close()
+
+
+def delete_device(device_id):
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            "DELETE FROM devices WHERE id = ?",
+            (device_id,)
+        )
+
+        connection.commit()
+
+        return cursor.rowcount > 0
+
+    finally:
+        connection.close()
+
+def get_device_summary():
+    connection = get_connection()
+
+    cursor = connection.execute("""
+        SELECT
+            COUNT(*) AS total_devices,
+            SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END) AS online,
+            SUM(CASE WHEN status = 'offline' THEN 1 ELSE 0 END) AS offline,
+            SUM(CASE WHEN status = 'unknown' THEN 1 ELSE 0 END) AS unknown
+        FROM devices
+    """)
+
+    summary = dict(cursor.fetchone())
+
+    connection.close()
+
+    return summary

@@ -1,10 +1,100 @@
-from fastapi import APIRouter
-from app.services import database_service
+from fastapi import APIRouter, HTTPException
+from app.services import device_service
+from app.models.device import DeviceCreate, DeviceConfigUpdate
 
 router = APIRouter()
 
 
 @router.get("/devices")
 def get_devices():
-    return database_service.get_all_devices()
+    return device_service.get_all_devices()
 
+
+@router.post("/devices")
+def create_device(device: DeviceCreate):
+    return device_service.create_device(device.model_dump())
+
+
+@router.get("/devices/{device_id}")
+def get_device_by_id(device_id: int):
+    device = device_service.get_device_by_id(device_id)
+
+    if device is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found"
+        )
+    return device
+
+
+@router.put("/devices/{device_id}")
+def update_device(device_id: int, device: DeviceCreate):
+    updated_device = device_service.update_device(
+        device_id,
+        device.model_dump()
+    )
+
+    if updated_device is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found"
+        )
+
+    return {
+        "message": "Device updated successfully",
+        "device": updated_device
+    }
+
+
+@router.delete("/devices/{device_id}")
+def delete_device(device_id: int):
+
+    deleted = device_service.delete_device(device_id)
+
+    if not deleted:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found"
+        )
+
+    return {
+        "message": "Device deleted successfully"
+    }
+
+@router.get("/devices/{device_id}/config")
+def get_device_config(device_id: int):
+    config = device_service.get_device_config(device_id)
+
+    if config is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found"
+        )
+
+    return config
+
+
+@router.put("/devices/{device_id}/config")
+def update_device_config(device_id: int, config: DeviceConfigUpdate):
+    updated_config = device_service.update_device_config(
+        device_id,
+        config.model_dump()
+    )
+
+    if updated_config is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found"
+        )
+
+    return {
+        "message": "Device configuration updated successfully",
+        "config": updated_config
+    }
+
+
+@router.get("/summary")
+def get_device_summary():
+    summary = device_service.get_device_summary()
+
+    return summary
