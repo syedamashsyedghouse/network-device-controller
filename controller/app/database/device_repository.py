@@ -1,4 +1,13 @@
+from enum import Enum
+
 from app.database.database import get_connection
+
+
+class ConfigAckResult(str, Enum):
+    RECORDED = "recorded"
+    STALE = "stale"
+    INVALID_FUTURE = "invalid_future"
+    NOT_FOUND = "not_found"
 
 
 def create_device(device):
@@ -16,9 +25,12 @@ def create_device(device):
                 vlan_id,
                 location,
                 device_type,
-                status
+                status,
+                config_version,
+                applied_config_version,
+                config_sync_status
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 device["device_id"],
@@ -29,7 +41,10 @@ def create_device(device):
                 device["vlan_id"],
                 device["location"],
                 device["device_type"],
-                "unknown"
+                "unknown",
+                0,
+                0,
+                "out_of_sync"
             )
         )
 
@@ -38,6 +53,7 @@ def create_device(device):
 
     finally:
         connection.close()
+
 
 
 def get_all_devices():
@@ -74,27 +90,54 @@ def update_device(device_id, device):
     connection = get_connection()
 
     try:
+        connection.execute("BEGIN IMMEDIATE")
+        existing = connection.execute(
+            "SELECT * FROM devices WHERE id = ?",
+            (device_id,)
+        ).fetchone()
+
+        if existing is None:
+            return False
+
+        configuration_fields = (
+            "device_name",
+            "mac_address",
+            "ssid",
+            "vlan_id",
+            "location",
+            "device_type",
+        )
+        configuration_changed = any(
+            existing[field] != device[field]
+            for field in configuration_fields
+        )
+
         cursor = connection.execute(
             """
             UPDATE devices
             SET
                 device_name = ?,
-                management_ip = ?,
                 mac_address = ?,
                 ssid = ?,
                 vlan_id = ?,
                 location = ?,
-                device_type = ?
+                device_type = ?,
+                config_version = config_version + ?,
+                config_sync_status = CASE
+                    WHEN ? THEN 'out_of_sync'
+                    ELSE config_sync_status
+                END
             WHERE id = ?
             """,
             (
                 device["device_name"],
-                device["management_ip"],
                 device["mac_address"],
                 device["ssid"],
                 device["vlan_id"],
                 device["location"],
                 device["device_type"],
+                int(configuration_changed),
+                int(configuration_changed),
                 device_id
             )
         )
@@ -122,6 +165,7 @@ def delete_device(device_id):
 
     finally:
         connection.close()
+
 
 def get_device_summary():
     connection = get_connection()
@@ -151,12 +195,67 @@ def device_exists(device_id, management_ip):
         cursor = connection.execute(
             """
             SELECT 1 FROM devices
-            WHERE device_id = ? OR management_ip = ?
+            WHERE (? IS NOT NULL AND device_id = ?)
+                OR (? IS NOT NULL AND management_ip = ?)
             """,
-            (device_id, management_ip)
+            (device_id, device_id, management_ip, management_ip)
         )
 
         return cursor.fetchone() is not None
+
+    finally:
+        connection.close()
+
+
+def record_applied_config_version(device_id, applied_version):
+    connection = get_connection()
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        device = connection.execute(
+            """
+            SELECT config_version, applied_config_version
+            FROM devices
+            WHERE id = ?
+            """,
+            (device_id,)
+        ).fetchone()
+
+        if device is None:
+            connection.rollback()
+            return ConfigAckResult.NOT_FOUND
+
+        if applied_version > device["config_version"]:
+            connection.rollback()
+            return ConfigAckResult.INVALID_FUTURE
+
+        if applied_version < device["applied_config_version"]:
+            connection.rollback()
+            return ConfigAckResult.STALE
+
+        cursor = connection.execute(
+            """
+            UPDATE devices
+            SET
+                applied_config_version = ?,
+                config_sync_status = ?
+            WHERE id = ?
+            """,
+            (
+                applied_version,
+                "synced"
+                if applied_version == device["config_version"]
+                else "out_of_sync",
+                device_id
+            )
+        )
+
+        connection.commit()
+        return (
+            ConfigAckResult.RECORDED
+            if cursor.rowcount > 0
+            else ConfigAckResult.NOT_FOUND
+        )
 
     finally:
         connection.close()

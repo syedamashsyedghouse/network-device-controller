@@ -1,3 +1,4 @@
+import ipaddress
 
 import grpc
 
@@ -6,9 +7,14 @@ from app.grpc_client import device_pb2_grpc
 
 
 def get_device_info(device_ip: str):
+    try:
+        parsed_ip = ipaddress.ip_address(device_ip)
+        target_ip = f"[{parsed_ip}]" if parsed_ip.version == 6 else str(parsed_ip)
+    except ValueError:
+        target_ip = device_ip
 
     channel = grpc.insecure_channel(
-        f"{device_ip}:8080"
+        f"{target_ip}:8080"
     )
 
     stub = device_pb2_grpc.DeviceServiceStub(channel)

@@ -1,6 +1,10 @@
 from fastapi import APIRouter, HTTPException
 from app.services import device_service
-from app.models.device import DeviceCreate, DeviceConfigUpdate
+from app.models.device import (
+    DeviceConfigUpdate,
+    DeviceOnboardingRequest,
+    DeviceUpdate,
+)
 
 router = APIRouter()
 
@@ -11,7 +15,7 @@ def get_devices():
 
 
 @router.post("/devices")
-def create_device(device: DeviceCreate):
+def create_device(device: DeviceOnboardingRequest):
     return device_service.create_device(device.model_dump(mode="json"))
 
 
@@ -28,7 +32,7 @@ def get_device_by_id(device_id: int):
 
 
 @router.put("/devices/{device_id}")
-def update_device(device_id: int, device: DeviceCreate):
+def update_device(device_id: int, device: DeviceUpdate):
     updated_device = device_service.update_device(
         device_id,
         device.model_dump(mode="json")

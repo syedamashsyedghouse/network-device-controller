@@ -1,11 +1,22 @@
 from pydantic import BaseModel, Field, IPvAnyAddress
-import re
 
 
-class DeviceCreate(BaseModel):
+class DeviceOnboardingRequest(BaseModel):
+    management_ip: IPvAnyAddress
+
+
+class DeviceIdentity(BaseModel):
     device_id: str = Field(min_length=1, max_length=50)
     device_name: str = Field(min_length=1, max_length=100)
-    management_ip: IPvAnyAddress
+    mac_address: str = Field(
+        pattern=r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"
+    )
+    device_type: str = Field(min_length=1, max_length=50)
+
+
+class DeviceUpdate(BaseModel):
+    device_id: str = Field(min_length=1, max_length=50)
+    device_name: str = Field(min_length=1, max_length=100)
     mac_address: str = Field(
         pattern=r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"
     )
