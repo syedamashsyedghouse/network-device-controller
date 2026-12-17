@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package device;
+
+// 1. Device identity
+
+message DeviceInfoRequest {
+    string requested_by = 1;
+}
+
+message DeviceInfoResponse {
+    string device_id = 1;
+    string device_name = 2;
+    string management_ip = 3;
+    string mac_address = 4;
+    string device_type = 5;
+}
+
+// 2. Configuration
+
+message DeviceConfiguration {
+    string device_name = 1;
+    string mac_address = 2;
+    string ssid = 3;
+    int32 vlan_id = 4;
+    string location = 5;
+    string device_type = 6;
+    int32 config_version = 7;
+}
+
+message ApplyConfigurationRequest {
+    DeviceConfiguration config = 1;
+}
+
+message ApplyConfigurationResponse {
+    bool success = 1;
+    string message = 2;
+    int32 applied_version = 3;
+}
+
+message GetConfigurationRequest {
+}
+
+message GetConfigurationResponse {
+    DeviceConfiguration config = 1;
+}
+
+// 3. Health check
+
+message EchoRequest {
+    string message = 1;
+}
+
+message EchoResponse {
+    string message = 1;
+    string device_id = 2;
+}
+
+// 4. gRPC service
+
+service DeviceService {
+
+    rpc GetDeviceInfo(DeviceInfoRequest)
+        returns (DeviceInfoResponse);
+
+    rpc ApplyConfiguration(ApplyConfigurationRequest)
+        returns (ApplyConfigurationResponse);
+
+    rpc GetConfiguration(GetConfigurationRequest)
+        returns (GetConfigurationResponse);
+
+    rpc Echo(EchoRequest)
+        returns (EchoResponse);
+}
