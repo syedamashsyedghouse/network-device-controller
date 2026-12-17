@@ -12,7 +12,7 @@ def get_devices():
 
 @router.post("/devices")
 def create_device(device: DeviceCreate):
-    return device_service.create_device(device.model_dump())
+    return device_service.create_device(device.model_dump(mode="json"))
 
 
 @router.get("/devices/{device_id}")
@@ -31,7 +31,7 @@ def get_device_by_id(device_id: int):
 def update_device(device_id: int, device: DeviceCreate):
     updated_device = device_service.update_device(
         device_id,
-        device.model_dump()
+        device.model_dump(mode="json")
     )
 
     if updated_device is None:
@@ -78,7 +78,7 @@ def get_device_config(device_id: int):
 def update_device_config(device_id: int, config: DeviceConfigUpdate):
     updated_config = device_service.update_device_config(
         device_id,
-        config.model_dump()
+        config.model_dump(mode="json")
     )
 
     if updated_config is None:
@@ -98,3 +98,5 @@ def get_device_summary():
     summary = device_service.get_device_summary()
 
     return summary
+
+

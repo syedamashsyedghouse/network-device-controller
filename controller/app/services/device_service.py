@@ -1,4 +1,5 @@
 from app.database import device_repository
+from fastapi import HTTPException
 
 def get_all_devices():
     devices = device_repository.get_all_devices()
@@ -10,8 +11,19 @@ def get_all_devices():
 
 
 def create_device(device):
-    device_id = device_repository.create_device(device)
 
+    exists = device_repository.device_exists(
+        device["device_id"],
+        device["management_ip"]
+    )
+
+    if exists:
+        raise HTTPException(
+            status_code=409,
+            detail="Device with this ID or management IP already exists"
+        )
+
+    device_id = device_repository.create_device(device)
     return{
         "message": "Device registered successfully",
         "id": device_id

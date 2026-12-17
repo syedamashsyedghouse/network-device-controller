@@ -126,17 +126,37 @@ def delete_device(device_id):
 def get_device_summary():
     connection = get_connection()
 
-    cursor = connection.execute("""
-        SELECT
-            COUNT(*) AS total_devices,
-            SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END) AS online,
-            SUM(CASE WHEN status = 'offline' THEN 1 ELSE 0 END) AS offline,
-            SUM(CASE WHEN status = 'unknown' THEN 1 ELSE 0 END) AS unknown
-        FROM devices
-    """)
+    try:
+        cursor = connection.execute("""
+            SELECT
+                COUNT(*) AS total_devices,
+                SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END) AS online,
+                SUM(CASE WHEN status = 'offline' THEN 1 ELSE 0 END) AS offline,
+                SUM(CASE WHEN status = 'unknown' THEN 1 ELSE 0 END) AS unknown
+            FROM devices
+        """)
 
-    summary = dict(cursor.fetchone())
+        summary = dict(cursor.fetchone())
 
-    connection.close()
+        return summary
 
-    return summary
+    finally:
+        connection.close()
+
+
+def device_exists(device_id, management_ip):
+    connection = get_connection()
+
+    try:
+        cursor = connection.execute(
+            """
+            SELECT 1 FROM devices
+            WHERE device_id = ? OR management_ip = ?
+            """,
+            (device_id, management_ip)
+        )
+
+        return cursor.fetchone() is not None
+
+    finally:
+        connection.close()

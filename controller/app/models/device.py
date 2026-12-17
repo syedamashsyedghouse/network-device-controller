@@ -1,20 +1,27 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, IPvAnyAddress
+import re
+
 
 class DeviceCreate(BaseModel):
-    device_id: str
-    device_name: str
-    management_ip: str
-    mac_address: str
-    ssid: str
-    vlan_id: int
-    location: str
-    device_type: str
+    device_id: str = Field(min_length=1, max_length=50)
+    device_name: str = Field(min_length=1, max_length=100)
+    management_ip: IPvAnyAddress
+    mac_address: str = Field(
+        pattern=r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"
+    )
+    ssid: str = Field(min_length=1, max_length=32)
+    vlan_id: int = Field(ge=1, le=4094)
+    location: str = Field(min_length=1, max_length=100)
+    device_type: str = Field(min_length=1, max_length=50)
+
 
 class DeviceConfigUpdate(BaseModel):
-    device_id: str
-    device_name: str
-    mac_address: str
-    ssid: str
-    vlan_id: int
-    location: str
-    device_type: str
+    device_id: str = Field(min_length=1, max_length=50)
+    device_name: str = Field(min_length=1, max_length=100)
+    mac_address: str = Field(
+        pattern=r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"
+    )
+    ssid: str = Field(min_length=1, max_length=32)
+    vlan_id: int = Field(ge=1, le=4094)
+    location: str = Field(min_length=1, max_length=100)
+    device_type: str = Field(min_length=1, max_length=50)
