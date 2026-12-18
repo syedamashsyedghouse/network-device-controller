@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 import sqlite3
@@ -7,6 +8,8 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 
 import grpc
@@ -17,6 +20,7 @@ from app.database import database, device_repository
 from app.database.device_repository import ConfigAckResult
 from app.database.init_db import initialize_database
 from app.models.device import DeviceOnboardingRequest, DeviceUpdate
+from app.grpc_client import device_client, device_pb2
 from app.services import device_service
 
 
@@ -66,7 +70,8 @@ class DeviceOnboardingTests(unittest.TestCase):
         initialize_database()
         from app.main import app
 
-        self.client = TestClient(app)
+        self.app = app
+        self.client = TestClient(self.app)
 
     def tearDown(self):
         self.database_path_patch.stop()
@@ -114,6 +119,17 @@ class DeviceOnboardingTests(unittest.TestCase):
                 {"management_ip": management_ip}
             )["device"]
 
+    def config_payload(self, device):
+        return {
+            "device_id": device["device_id"],
+            "device_name": "Updated Device",
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "ssid": "Office",
+            "vlan_id": 100,
+            "location": "Chennai",
+            "device_type": "AP",
+        }
+
     def test_migration_preserves_existing_device_and_adds_sync_defaults(self):
         device = device_repository.get_device_by_id(1)
 
@@ -144,6 +160,8 @@ class DeviceOnboardingTests(unittest.TestCase):
 
         self.assertIn(("device_id",), unique_columns)
         self.assertIn(("management_ip",), unique_columns)
+        self.assertEqual(device["consecutive_failures"], 0)
+        self.assertIsNone(device["last_seen"])
 
     def test_onboarding_uses_request_ip_and_rejects_duplicate_identity(self):
         request = DeviceOnboardingRequest(
@@ -571,6 +589,626 @@ class DeviceOnboardingTests(unittest.TestCase):
             )["management_ip"],
             "198.51.100.31"
         )
+
+    def test_actual_configuration_endpoint_reads_device_without_changing_desired(self):
+        device = self.onboard("198.51.100.39")
+        payload = self.config_payload(device)
+
+        with patch.object(
+            device_client,
+            "apply_device_configuration",
+            return_value={
+                "success": True,
+                "message": "Configuration applied",
+                "applied_version": 1,
+            }
+        ):
+            updated = self.client.put(
+                f"/api/devices/{device['id']}/config",
+                json=payload
+            )
+        self.assertEqual(updated.status_code, 200)
+        desired_before = device_repository.get_device_by_id(device["id"])
+        actual_from_device = {
+            "device_name": "Actual Device Name",
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "ssid": "Device SSID",
+            "vlan_id": 200,
+            "location": "Device location",
+            "device_type": "AP",
+            "config_version": 1,
+        }
+
+        with patch.object(
+            device_client,
+            "get_device_configuration",
+            return_value=actual_from_device
+        ) as get_configuration:
+            response = self.client.get(
+                f"/api/devices/{device['id']}/config/actual"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["device_name"],
+            "Actual Device Name"
+        )
+        self.assertEqual(response.json()["ssid"], "Device SSID")
+        self.assertEqual(response.json()["config_version"], 1)
+        self.assertEqual(response.json()["applied_config_version"], 1)
+        get_configuration.assert_called_once_with("198.51.100.39")
+        self.assertEqual(
+            device_repository.get_device_by_id(device["id"]),
+            desired_before
+        )
+
+    def test_actual_configuration_endpoint_handles_missing_or_unreachable_device(self):
+        with patch.object(
+            device_client,
+            "get_device_configuration"
+        ) as get_configuration:
+            missing = self.client.get("/api/devices/999/config/actual")
+
+        self.assertEqual(missing.status_code, 404)
+        get_configuration.assert_not_called()
+
+        device = self.onboard("198.51.100.40")
+        for status, expected_status in (
+            (grpc.StatusCode.UNAVAILABLE, 502),
+            (grpc.StatusCode.DEADLINE_EXCEEDED, 504),
+        ):
+            with self.subTest(status=status):
+                with patch.object(
+                    device_client,
+                    "get_device_configuration",
+                    side_effect=FakeRpcError(status)
+                ):
+                    response = self.client.get(
+                        f"/api/devices/{device['id']}/config/actual"
+                    )
+
+                self.assertEqual(response.status_code, expected_status)
+
+    def test_config_put_delivers_complete_desired_configuration_and_records_ack(self):
+        device = self.onboard("198.51.100.35")
+        payload = self.config_payload(device)
+
+        with patch.object(
+            device_client,
+            "apply_device_configuration",
+            return_value={
+                "success": True,
+                "message": "Configuration applied successfully",
+                "applied_version": 1,
+            }
+        ) as apply_configuration:
+            response = self.client.put(
+                f"/api/devices/{device['id']}/config",
+                json=payload
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["config"]["config_version"], 1)
+        self.assertEqual(body["config"]["applied_config_version"], 1)
+        self.assertEqual(body["config"]["config_sync_status"], "synced")
+        self.assertTrue(body["delivery"]["success"])
+        apply_configuration.assert_called_once_with(
+            "198.51.100.35",
+            {
+                "device_name": "Updated Device",
+                "mac_address": "AA:BB:CC:DD:EE:FF",
+                "ssid": "Office",
+                "vlan_id": 100,
+                "location": "Chennai",
+                "device_type": "AP",
+                "config_version": 1,
+            }
+        )
+
+    def test_configuration_grpc_client_sends_all_fields_and_closes_channel(self):
+        class FakeChannel:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        channel = FakeChannel()
+        response = device_pb2.ApplyConfigurationResponse(
+            success=True,
+            message="Applied",
+            applied_version=7
+        )
+        config = {
+            "device_name": "Device",
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "ssid": "Office",
+            "vlan_id": 10,
+            "location": "Lab",
+            "device_type": "AP",
+            "config_version": 7,
+        }
+
+        with patch.object(
+            device_client.grpc,
+            "insecure_channel",
+            return_value=channel
+        ) as channel_factory, patch.object(
+            device_client.device_pb2_grpc,
+            "DeviceServiceStub"
+        ) as stub_type:
+            stub_type.return_value.ApplyConfiguration.return_value = response
+            result = device_client.apply_device_configuration(
+                "2001:db8::1",
+                config
+            )
+
+        self.assertEqual(result["success"], True)
+        self.assertEqual(result["applied_version"], 7)
+        channel_factory.assert_called_with(
+            "[2001:db8::1]:8080"
+        )
+        request = stub_type.return_value.ApplyConfiguration.call_args.args[0]
+        self.assertEqual(request.config.device_name, "Device")
+        self.assertEqual(request.config.mac_address, "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(request.config.ssid, "Office")
+        self.assertEqual(request.config.vlan_id, 10)
+        self.assertEqual(request.config.location, "Lab")
+        self.assertEqual(request.config.device_type, "AP")
+        self.assertEqual(request.config.config_version, 7)
+        self.assertEqual(
+            stub_type.return_value.ApplyConfiguration.call_args.kwargs["timeout"],
+            5
+        )
+        self.assertTrue(channel.closed)
+
+    def test_configuration_grpc_client_closes_channel_after_rpc_error(self):
+        class FakeChannel:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        channel = FakeChannel()
+        config = {
+            "device_name": "Device",
+            "mac_address": "AA:BB:CC:DD:EE:FF",
+            "ssid": "Office",
+            "vlan_id": 10,
+            "location": "Lab",
+            "device_type": "AP",
+            "config_version": 7,
+        }
+
+        with patch.object(
+            device_client.grpc,
+            "insecure_channel",
+            return_value=channel
+        ), patch.object(
+            device_client.device_pb2_grpc,
+            "DeviceServiceStub"
+        ) as stub_type:
+            stub_type.return_value.ApplyConfiguration.side_effect = FakeRpcError(
+                grpc.StatusCode.UNAVAILABLE
+            )
+            with self.assertRaises(FakeRpcError):
+                device_client.apply_device_configuration(
+                    "192.0.2.40",
+                    config
+                )
+
+        self.assertTrue(channel.closed)
+
+    def test_actual_configuration_grpc_client_returns_applied_config_and_closes(self):
+        class FakeChannel:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        channel = FakeChannel()
+        response = device_pb2.GetConfigurationResponse(
+            config=device_pb2.DeviceConfiguration(
+                device_name="Router",
+                mac_address="AA:BB:CC:DD:EE:FF",
+                ssid="Actual",
+                vlan_id=42,
+                location="Lab",
+                device_type="Router",
+                config_version=8,
+            )
+        )
+
+        with patch.object(
+            device_client.grpc,
+            "insecure_channel",
+            return_value=channel
+        ) as channel_factory, patch.object(
+            device_client.device_pb2_grpc,
+            "DeviceServiceStub"
+        ) as stub_type:
+            stub_type.return_value.GetConfiguration.return_value = response
+            actual = device_client.get_device_configuration("192.0.2.41")
+
+        self.assertEqual(actual["ssid"], "Actual")
+        self.assertEqual(actual["config_version"], 8)
+        channel_factory.assert_called_once_with("192.0.2.41:8080")
+        self.assertEqual(
+            stub_type.return_value.GetConfiguration.call_args.kwargs["timeout"],
+            5
+        )
+        self.assertTrue(channel.closed)
+
+    def test_echo_client_validates_response_and_uses_five_second_timeout(self):
+        class FakeChannel:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        channel = FakeChannel()
+        response = device_pb2.EchoResponse(
+            message="Device is alive",
+            device_id="device-1"
+        )
+
+        with patch.object(
+            device_client.grpc,
+            "insecure_channel",
+            return_value=channel
+        ) as channel_factory, patch.object(
+            device_client.device_pb2_grpc,
+            "DeviceServiceStub"
+        ) as stub_type:
+            stub_type.return_value.Echo.return_value = response
+            echo = device_client.echo_device("2001:db8::2")
+
+        self.assertEqual(echo, {
+            "message": "Device is alive",
+            "device_id": "device-1",
+        })
+        channel_factory.assert_called_once_with("[2001:db8::2]:8080")
+        request = stub_type.return_value.Echo.call_args.args[0]
+        self.assertEqual(request.message, "Controller health check")
+        self.assertEqual(
+            stub_type.return_value.Echo.call_args.kwargs["timeout"],
+            5
+        )
+        self.assertTrue(channel.closed)
+        self.assertEqual(device_client.RPC_TIMEOUT_SECONDS, 5)
+
+    def test_delivery_failures_keep_desired_configuration_out_of_sync(self):
+        device = self.onboard("198.51.100.36")
+
+        for status, expected_message in (
+            (grpc.StatusCode.UNAVAILABLE, "Device is unavailable"),
+            (
+                grpc.StatusCode.DEADLINE_EXCEEDED,
+                "Device did not respond before the gRPC timeout"
+            ),
+            (
+                grpc.StatusCode.INTERNAL,
+                "Configuration delivery failed"
+            ),
+        ):
+            with self.subTest(status=status):
+                with patch.object(
+                    device_client,
+                    "apply_device_configuration",
+                    side_effect=FakeRpcError(status)
+                ):
+                    response = self.client.put(
+                        f"/api/devices/{device['id']}/config",
+                        json=self.config_payload(device)
+                    )
+
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assertFalse(body["delivery"]["success"])
+                self.assertEqual(body["delivery"]["message"], expected_message)
+                self.assertEqual(body["config"]["config_version"], 1)
+                self.assertEqual(body["config"]["applied_config_version"], 0)
+                self.assertEqual(
+                    body["config"]["config_sync_status"],
+                    "out_of_sync"
+                )
+                self.assertEqual(body["config"]["ssid"], "Office")
+
+    def test_rejected_or_unexpected_acknowledgment_does_not_update_applied_version(self):
+        device = self.onboard("198.51.100.37")
+
+        for result in (
+            {
+                "success": False,
+                "message": "Device rejected",
+                "applied_version": 0,
+            },
+            {
+                "success": True,
+                "message": "Stale version",
+                "applied_version": 0,
+            },
+            {
+                "success": True,
+                "message": "Unexpected version",
+                "applied_version": 2,
+            },
+        ):
+            with self.subTest(result=result):
+                with patch.object(
+                    device_client,
+                    "apply_device_configuration",
+                    return_value=result
+                ):
+                    response = self.client.put(
+                        f"/api/devices/{device['id']}/config",
+                        json=self.config_payload(device)
+                    )
+
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assertFalse(body["delivery"]["success"])
+                self.assertEqual(body["config"]["config_version"], 1)
+                self.assertEqual(body["config"]["applied_config_version"], 0)
+                self.assertEqual(
+                    body["config"]["config_sync_status"],
+                    "out_of_sync"
+                )
+
+    def test_unchanged_configuration_does_not_increment_version(self):
+        device = self.onboard("198.51.100.38")
+        payload = self.config_payload(device)
+        applied = {
+            "success": True,
+            "message": "Configuration applied",
+            "applied_version": 1,
+        }
+
+        with patch.object(
+            device_client,
+            "apply_device_configuration",
+            return_value=applied
+        ) as apply_configuration:
+            first = self.client.put(
+                f"/api/devices/{device['id']}/config",
+                json=payload
+            )
+            second = self.client.put(
+                f"/api/devices/{device['id']}/config",
+                json=payload
+            )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["config"]["config_version"], 1)
+        self.assertEqual(second.json()["config"]["applied_config_version"], 1)
+        self.assertEqual(
+            second.json()["config"]["config_sync_status"],
+            "synced"
+        )
+        self.assertEqual(apply_configuration.call_count, 2)
+
+    def test_echo_monitoring_marks_online_and_resets_failures(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.41")
+        device_repository.record_echo_failure(device["id"])
+        device_repository.record_echo_failure(device["id"])
+        before = device_repository.get_device_by_id(device["id"])
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            return_value={
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            }
+        ):
+            asyncio.run(device_service.monitor_devices_once())
+
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["status"], "online")
+        self.assertEqual(saved["consecutive_failures"], 0)
+        self.assertIsNotNone(saved["last_seen"])
+        self.assertEqual(saved["config_version"], before["config_version"])
+        self.assertEqual(
+            saved["applied_config_version"],
+            before["applied_config_version"]
+        )
+        self.assertEqual(
+            saved["config_sync_status"],
+            before["config_sync_status"]
+        )
+
+    def test_echo_monitoring_offlines_after_two_failures_and_recovers(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.42")
+        device_repository.record_echo_success(device["id"])
+        sync_status = device_repository.get_device_by_id(
+            device["id"]
+        )["config_sync_status"]
+
+        for expected_failures, expected_status in (
+            (1, "online"),
+            (2, "offline"),
+        ):
+            with patch.object(
+                device_client,
+                "echo_device",
+                side_effect=FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+            ):
+                asyncio.run(device_service.monitor_devices_once())
+
+            saved = device_repository.get_device_by_id(device["id"])
+            self.assertEqual(
+                saved["consecutive_failures"],
+                expected_failures
+            )
+            self.assertEqual(saved["status"], expected_status)
+            self.assertEqual(saved["config_sync_status"], sync_status)
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            return_value={
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            }
+        ):
+            asyncio.run(device_service.monitor_devices_once())
+
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["status"], "online")
+        self.assertEqual(saved["consecutive_failures"], 0)
+        self.assertEqual(saved["config_sync_status"], sync_status)
+
+    def test_echo_identity_mismatch_counts_as_failure(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.43")
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            return_value={
+                "device_id": "different-device",
+                "message": "Device is alive",
+            }
+        ):
+            asyncio.run(device_service.monitor_devices_once())
+
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["status"], "unknown")
+        self.assertEqual(saved["consecutive_failures"], 1)
+        self.assertEqual(saved["config_sync_status"], "out_of_sync")
+
+    def test_one_echo_failure_does_not_prevent_other_devices_from_being_checked(self):
+        device_repository.delete_device(1)
+        first = self.onboard(
+            "198.51.100.44",
+            self.device_identity("first-device")
+        )
+        second = self.onboard(
+            "198.51.100.45",
+            self.device_identity("second-device")
+        )
+
+        def echo(management_ip):
+            if management_ip == "198.51.100.44":
+                raise FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+            self.assertEqual(management_ip, "198.51.100.45")
+            return {
+                "device_id": "second-device",
+                "message": "Device is alive",
+            }
+
+        with patch.object(device_client, "echo_device", side_effect=echo):
+            asyncio.run(device_service.monitor_devices_once())
+
+        first_saved = device_repository.get_device_by_id(first["id"])
+        second_saved = device_repository.get_device_by_id(second["id"])
+        self.assertEqual(first_saved["consecutive_failures"], 1)
+        self.assertEqual(first_saved["status"], "unknown")
+        self.assertEqual(second_saved["status"], "online")
+        self.assertEqual(second_saved["consecutive_failures"], 0)
+
+    def test_monitor_lifespan_runs_initial_cycle_and_stops_cleanly(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.46")
+        echo_called = threading.Event()
+
+        def echo(management_ip):
+            self.assertEqual(management_ip, "198.51.100.46")
+            echo_called.set()
+            return {
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            }
+
+        with patch.object(device_client, "echo_device", side_effect=echo):
+            with TestClient(self.app):
+                self.assertTrue(echo_called.wait(timeout=2))
+                monitor_task = self.app.state.device_monitor_task
+
+        self.assertTrue(monitor_task.done())
+        self.assertEqual(
+            device_repository.get_device_by_id(device["id"])["status"],
+            "online"
+        )
+        self.assertEqual(device_service.ECHO_INTERVAL_SECONDS, 60)
+        self.assertEqual(device_client.RPC_TIMEOUT_SECONDS, 5)
+
+    def test_monitoring_cycle_prints_consolidated_summary_for_all_devices(self):
+        device_repository.delete_device(1)
+        offline_device = self.onboard(
+            "198.51.100.47",
+            self.device_identity("offline-device")
+        )
+        online_device = self.onboard(
+            "198.51.100.48",
+            self.device_identity("online-device")
+        )
+        device_repository.record_echo_failure(offline_device["id"])
+        device_repository.record_echo_failure(offline_device["id"])
+
+        def echo(management_ip):
+            if management_ip == "198.51.100.47":
+                raise FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+            self.assertEqual(
+                management_ip,
+                online_device["management_ip"]
+            )
+            return {
+                "device_id": online_device["device_id"],
+                "message": "Device is alive",
+            }
+
+        output = StringIO()
+        with patch.object(device_client, "echo_device", side_effect=echo):
+            with redirect_stdout(output):
+                asyncio.run(device_service.monitor_devices_once())
+
+        summary = output.getvalue()
+        self.assertIn("DEVICE HEALTH MONITORING SUMMARY", summary)
+        self.assertIn("Device ID", summary)
+        self.assertIn("Management IP", summary)
+        self.assertIn("Status", summary)
+        self.assertIn("Consecutive Failures", summary)
+        self.assertIn("Last Seen", summary)
+        self.assertIn("Echo Result", summary)
+        self.assertIn("offline-device", summary)
+        self.assertIn("198.51.100.47", summary)
+        self.assertIn("online-device", summary)
+        self.assertIn("198.51.100.48", summary)
+        self.assertIn("OFFLINE", summary)
+        self.assertIn("ONLINE", summary)
+
+        offline_row = next(
+            line for line in summary.splitlines()
+            if "offline-device" in line
+        )
+        online_row = next(
+            line for line in summary.splitlines()
+            if "online-device" in line
+        )
+        self.assertIn("FAILED", offline_row)
+        self.assertIn("SUCCESS", online_row)
+        self.assertIn("3", offline_row)
+        self.assertIn("0", online_row)
+
+    def test_empty_monitoring_cycles_print_a_summary_each_time(self):
+        device_repository.delete_device(1)
+        output = StringIO()
+
+        with redirect_stdout(output):
+            asyncio.run(device_service.monitor_devices_once())
+            asyncio.run(device_service.monitor_devices_once())
+
+        summary = output.getvalue()
+        self.assertEqual(
+            summary.count("DEVICE HEALTH MONITORING SUMMARY"),
+            2
+        )
+        self.assertIn("No registered devices", summary)
+        self.assertIn("Echo Result", summary)
 
     def test_database_persists_records_across_reinitialization(self):
         device = self.onboard("198.51.100.32")

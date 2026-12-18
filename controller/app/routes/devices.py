@@ -78,6 +78,19 @@ def get_device_config(device_id: int):
     return config
 
 
+@router.get("/devices/{device_id}/config/actual")
+def get_actual_device_configuration(device_id: int):
+    config = device_service.get_actual_device_configuration(device_id)
+
+    if config is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found"
+        )
+
+    return config
+
+
 @router.put("/devices/{device_id}/config")
 def update_device_config(device_id: int, config: DeviceConfigUpdate):
     updated_config = device_service.update_device_config(
@@ -91,10 +104,7 @@ def update_device_config(device_id: int, config: DeviceConfigUpdate):
             detail="Device not found"
         )
 
-    return {
-        "message": "Device configuration updated successfully",
-        "config": updated_config
-    }
+    return updated_config
 
 
 @router.get("/summary")

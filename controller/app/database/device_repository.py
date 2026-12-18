@@ -9,6 +9,8 @@ class ConfigAckResult(str, Enum):
     INVALID_FUTURE = "invalid_future"
     NOT_FOUND = "not_found"
 
+OFFLINE_FAILURE_THRESHOLD = 2
+
 
 def create_device(device):
     connection = get_connection()
@@ -81,6 +83,97 @@ def get_device_by_id(device_id):
         row = cursor.fetchone()
 
         return dict(row) if row else None
+
+    finally:
+        connection.close()
+
+
+def record_echo_success(device_id):
+    connection = get_connection()
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        previous = connection.execute(
+            """
+            SELECT status, consecutive_failures
+            FROM devices
+            WHERE id = ?
+            """,
+            (device_id,)
+        ).fetchone()
+
+        if previous is None:
+            connection.rollback()
+            return None
+
+        connection.execute(
+            """
+            UPDATE devices
+            SET
+                status = 'online',
+                consecutive_failures = 0,
+                last_seen = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (device_id,)
+        )
+        connection.commit()
+
+        return {
+            "previous_status": previous["status"],
+            "status": "online",
+            "consecutive_failures": 0,
+            "last_seen": connection.execute(
+                "SELECT last_seen FROM devices WHERE id = ?",
+                (device_id,)
+            ).fetchone()["last_seen"],
+        }
+
+    finally:
+        connection.close()
+
+
+def record_echo_failure(device_id):
+    connection = get_connection()
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        previous = connection.execute(
+            """
+            SELECT status, consecutive_failures
+            FROM devices
+            WHERE id = ?
+            """,
+            (device_id,)
+        ).fetchone()
+
+        if previous is None:
+            connection.rollback()
+            return None
+
+        failure_count = previous["consecutive_failures"] + 1
+        status = (
+            "offline"
+            if failure_count >= OFFLINE_FAILURE_THRESHOLD
+            else previous["status"]
+        )
+        connection.execute(
+            """
+            UPDATE devices
+            SET
+                status = ?,
+                consecutive_failures = ?
+            WHERE id = ?
+            """,
+            (status, failure_count, device_id)
+        )
+        connection.commit()
+
+        return {
+            "previous_status": previous["status"],
+            "status": status,
+            "consecutive_failures": failure_count,
+        }
 
     finally:
         connection.close()

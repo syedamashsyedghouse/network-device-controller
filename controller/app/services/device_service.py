@@ -1,4 +1,7 @@
+import asyncio
+import logging
 import sqlite3
+from datetime import datetime
 
 from fastapi import HTTPException
 from grpc import RpcError, StatusCode
@@ -7,6 +10,9 @@ from pydantic import ValidationError
 from app.database import device_repository
 from app.grpc_client import device_client
 from app.models.device import DeviceIdentity
+
+logger = logging.getLogger(__name__)
+ECHO_INTERVAL_SECONDS = 60
 
 
 def get_all_devices():
@@ -128,6 +134,51 @@ def get_device_config(device_id):
     }
 
 
+def get_actual_device_configuration(device_id):
+    device = device_repository.get_device_by_id(device_id)
+
+    if device is None:
+        return None
+
+    try:
+        actual = device_client.get_device_configuration(
+            device["management_ip"]
+        )
+    except RpcError as error:
+        logger.warning(
+            "Could not retrieve actual configuration for device %s",
+            device["device_id"]
+        )
+        if error.code() == StatusCode.DEADLINE_EXCEEDED:
+            raise HTTPException(
+                status_code=504,
+                detail="Device did not respond before the gRPC timeout"
+            ) from error
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to retrieve actual configuration from the device"
+        ) from error
+    except ValueError as error:
+        logger.warning(
+            "Device %s returned an invalid configuration response",
+            device["device_id"]
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="Device returned an invalid configuration response"
+        ) from error
+
+    logger.info(
+        "Retrieved actual configuration for device %s",
+        device["device_id"]
+    )
+    return {
+        "device_id": device["device_id"],
+        **actual,
+        "applied_config_version": actual["config_version"],
+    }
+
+
 def update_device_config(device_id, config):
     device = device_repository.get_device_by_id(device_id)
 
@@ -135,10 +186,89 @@ def update_device_config(device_id, config):
         return None
 
     device.update(config)
-
     device_repository.update_device(device_id, device)
 
-    return get_device_config(device_id)
+    desired = device_repository.get_device_by_id(device_id)
+
+    if desired is None:
+        return None
+
+    desired_config = {
+        key: desired[key]
+        for key in (
+            "device_name",
+            "mac_address",
+            "ssid",
+            "vlan_id",
+            "location",
+            "device_type",
+            "config_version",
+        )
+    }
+
+    try:
+        response = device_client.apply_device_configuration(
+            desired["management_ip"],
+            desired_config
+        )
+    except RpcError as error:
+        if error.code() == StatusCode.DEADLINE_EXCEEDED:
+            delivery = {
+                "success": False,
+                "message": "Device did not respond before the gRPC timeout",
+            }
+        elif error.code() == StatusCode.UNAVAILABLE:
+            delivery = {
+                "success": False,
+                "message": "Device is unavailable",
+            }
+        else:
+            delivery = {
+                "success": False,
+                "message": "Configuration delivery failed",
+            }
+    else:
+        if not response["success"]:
+            delivery = {
+                "success": False,
+                "message": "Device rejected the configuration",
+            }
+        elif response["applied_version"] != desired_config["config_version"]:
+            delivery = {
+                "success": False,
+                "message": "Device acknowledged an unexpected configuration version",
+            }
+        else:
+            acknowledgment = record_applied_config_version(
+                device_id,
+                response["applied_version"]
+            )
+            delivery = {
+                "success": acknowledgment == device_repository.ConfigAckResult.RECORDED,
+                "message": (
+                    "Device acknowledged the desired configuration"
+                    if acknowledgment == device_repository.ConfigAckResult.RECORDED
+                    else f"Device acknowledgment was not accepted: {acknowledgment.value}"
+                ),
+                "applied_version": response["applied_version"],
+            }
+
+    final_config = get_device_config(device_id)
+    if final_config is None:
+        return None
+
+    if delivery["success"] and final_config["config_sync_status"] == "synced":
+        message = "Desired configuration saved and synchronized successfully"
+    elif delivery["success"]:
+        message = "Configuration was applied, but a newer desired version remains out of sync"
+    else:
+        message = f"Desired configuration saved; {delivery['message']}"
+
+    return {
+        "message": message,
+        "config": final_config,
+        "delivery": delivery,
+    }
 
 
 def record_applied_config_version(
@@ -149,6 +279,167 @@ def record_applied_config_version(
         device_id,
         applied_version
     )
+
+
+def _record_echo_failure(device):
+    try:
+        result = device_repository.record_echo_failure(device["id"])
+    except Exception:
+        logger.exception(
+            "Could not record Echo failure for device %s",
+            device["device_id"]
+        )
+        return
+
+    if result is None:
+        return
+
+    logger.warning(
+        "Echo failed for device %s; consecutive failures: %s",
+        device["device_id"],
+        result["consecutive_failures"]
+    )
+    if (
+        result["status"] == "offline"
+        and result["previous_status"] != "offline"
+    ):
+        logger.warning("Device %s is now offline", device["device_id"])
+
+
+def _print_monitoring_summary(devices, echo_results):
+    try:
+        latest_devices = device_repository.get_all_devices()
+    except Exception:
+        logger.exception("Could not load latest device state for monitoring summary")
+        latest_devices = devices
+
+    cycle_device_ids = {device["id"] for device in devices}
+    rows = [
+        device
+        for device in latest_devices
+        if device["id"] in cycle_device_ids
+    ]
+    headers = (
+        "Device ID",
+        "Management IP",
+        "Status",
+        "Consecutive Failures",
+        "Last Seen",
+        "Echo Result",
+    )
+    display_rows = [
+        (
+            device["device_id"],
+            device["management_ip"] or "-",
+            (device["status"] or "unknown").upper(),
+            str(device["consecutive_failures"]),
+            device["last_seen"] or "-",
+            echo_results.get(device["id"], "FAILED"),
+        )
+        for device in rows
+    ]
+    widths = [
+        max(
+            [len(header)]
+            + [len(str(row[index])) for row in display_rows]
+        )
+        for index, header in enumerate(headers)
+    ]
+    border = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
+
+    def format_row(values):
+        return "| " + " | ".join(
+            str(value).ljust(width)
+            for value, width in zip(values, widths)
+        ) + " |"
+
+    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    print(f"\nDEVICE HEALTH MONITORING SUMMARY - {timestamp}")
+    print(border)
+    print(format_row(headers))
+    print(border)
+    if display_rows:
+        for row in display_rows:
+            print(format_row(row))
+    else:
+        print(format_row(("No registered devices", "-", "-", "-", "-", "-")))
+    print(border)
+
+
+async def monitor_devices_once():
+    devices = device_repository.get_all_devices()
+    logger.info("Starting Echo monitoring cycle for %s devices", len(devices))
+    echo_results = {}
+
+    for device in devices:
+        try:
+            response = await asyncio.to_thread(
+                device_client.echo_device,
+                device["management_ip"]
+            )
+        except RpcError as error:
+            status_code = error.code()
+            logger.warning(
+                "Echo failed for device %s (%s)",
+                device["device_id"],
+                status_code.name if status_code else "UNKNOWN"
+            )
+            echo_results[device["id"]] = "FAILED"
+            _record_echo_failure(device)
+            continue
+        except Exception:
+            logger.exception(
+                "Unexpected Echo error for device %s",
+                device["device_id"]
+            )
+            echo_results[device["id"]] = "FAILED"
+            _record_echo_failure(device)
+            continue
+
+        if response["device_id"] != device["device_id"]:
+            logger.warning(
+                "Echo identity mismatch for device %s",
+                device["device_id"]
+            )
+            echo_results[device["id"]] = "FAILED"
+            _record_echo_failure(device)
+            continue
+
+        echo_results[device["id"]] = "SUCCESS"
+        try:
+            result = device_repository.record_echo_success(device["id"])
+        except Exception:
+            logger.exception(
+                "Could not record Echo success for device %s",
+                device["device_id"]
+            )
+            continue
+
+        if result is None:
+            continue
+
+        logger.info("Echo succeeded for device %s", device["device_id"])
+        if result["previous_status"] == "offline":
+            logger.info("Device %s has recovered and is online", device["device_id"])
+
+    _print_monitoring_summary(devices, echo_results)
+    logger.info("Completed Echo monitoring cycle")
+
+
+async def monitor_devices(stop_event):
+    while not stop_event.is_set():
+        try:
+            await monitor_devices_once()
+        except Exception:
+            logger.exception("Echo monitoring cycle failed")
+
+        try:
+            await asyncio.wait_for(
+                stop_event.wait(),
+                timeout=ECHO_INTERVAL_SECONDS
+            )
+        except asyncio.TimeoutError:
+            pass
 
 
 def get_device_summary():

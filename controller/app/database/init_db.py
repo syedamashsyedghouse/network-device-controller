@@ -39,6 +39,8 @@ def initialize_database():
                 "TEXT NOT NULL DEFAULT 'out_of_sync' "
                 "CHECK (config_sync_status IN ('synced', 'out_of_sync'))"
             ),
+            "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
+            "last_seen": "TEXT",
         }
 
         for column, definition in migrations.items():

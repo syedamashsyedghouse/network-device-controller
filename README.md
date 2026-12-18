@@ -69,7 +69,16 @@ Example response:
 
 Changes to desired configuration through the device or configuration PUT APIs
 increment `config_version` and mark the record `out_of_sync`. The Controller
-does not mark a record `synced` when saving a desired configuration. The
-applied version and status can be recorded only after a successful device
-acknowledgment of that version; configuration delivery and retry are not part
-of this implementation.
+delivers the desired configuration using `ApplyConfiguration`. A matching
+device acknowledgment updates `applied_config_version` and marks the record
+`synced`; failed delivery retains the desired configuration and leaves it
+`out_of_sync`. Automatic retries are not implemented.
+
+`GET /api/devices/{device_id}/config` returns the Controller's desired
+configuration. `GET /api/devices/{device_id}/config/actual` reads the
+configuration currently applied on the Device through `GetConfiguration`.
+
+The Controller starts Echo health monitoring with the FastAPI application.
+It checks each registered Device every 60 seconds with a five-second RPC
+timeout, marks a Device offline after two consecutive failures, and marks it
+online again after a successful, identity-matched Echo response.
