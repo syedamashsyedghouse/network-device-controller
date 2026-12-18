@@ -1,6 +1,7 @@
+import os
 import sqlite3
 
-DATABASE_PATH = "device.db"
+DATABASE_PATH = os.environ.get("DEVICE_DATABASE_PATH", "device.db")
 
 
 def get_connection():

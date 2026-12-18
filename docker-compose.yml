@@ -1,10 +1,101 @@
 services:
-  docker-test:
-    image: busybox:latest
-    container_name: docker-test
-    command: ["sh", "-c", "echo Docker environment is working && sleep 3600"]
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /
+    container_name: network-device-controller-frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      controller:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
     networks:
       - network-controller-net
+
+  controller:
+    build:
+      context: ./controller
+      dockerfile: Dockerfile
+    environment:
+      CONTROLLER_DATABASE_PATH: /data/controller.db
+    ports:
+      - "8000:8000"
+    volumes:
+      - controller-data:/data
+    networks:
+      network-controller-net:
+        ipv4_address: 172.28.0.10
+
+  device-001:
+    build:
+      context: ./device
+      dockerfile: Dockerfile
+    environment:
+      DEVICE_ID: device-001
+    expose:
+      - "8080"
+    volumes:
+      - device-001-data:/data
+    networks:
+      network-controller-net:
+        ipv4_address: 172.28.0.11
+
+  device-002:
+    build:
+      context: ./device
+      dockerfile: Dockerfile
+    environment:
+      DEVICE_ID: device-002
+    expose:
+      - "8080"
+    volumes:
+      - device-002-data:/data
+    networks:
+      network-controller-net:
+        ipv4_address: 172.28.0.12
+
+  device-003:
+    build:
+      context: ./device
+      dockerfile: Dockerfile
+    environment:
+      DEVICE_ID: device-003
+    expose:
+      - "8080"
+    volumes:
+      - device-003-data:/data
+    networks:
+      network-controller-net:
+        ipv4_address: 172.28.0.13
+
+  device-004:
+    build:
+      context: ./device
+      dockerfile: Dockerfile
+    environment:
+      DEVICE_ID: device-004
+    expose:
+      - "8080"
+    volumes:
+      - device-004-data:/data
+    networks:
+      network-controller-net:
+        ipv4_address: 172.28.0.14
+
+volumes:
+  controller-data:
+  device-001-data:
+  device-002-data:
+  device-003-data:
+  device-004-data:
 
 networks:
   network-controller-net:

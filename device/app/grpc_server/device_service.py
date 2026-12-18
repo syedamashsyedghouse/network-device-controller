@@ -35,7 +35,7 @@ class DeviceService(device_pb2_grpc.DeviceServiceServicer):
         try:
             cursor = connection.execute(
                 """
-                SELECT *
+                SELECT device_id
                 FROM device_info
                 WHERE device_id = ?
                 """,
@@ -51,11 +51,7 @@ class DeviceService(device_pb2_grpc.DeviceServiceServicer):
                 )
 
             return device_pb2.DeviceInfoResponse(
-                device_id=device["device_id"],
-                device_name=device["device_name"] or "",
-                management_ip=device["management_ip"] or "",
-                mac_address=device["mac_address"] or "",
-                device_type=device["device_type"] or ""
+                device_id=device["device_id"]
             )
 
         finally:

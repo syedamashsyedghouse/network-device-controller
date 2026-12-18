@@ -61,11 +61,14 @@ def create_device(device):
         )
 
     registration = {
-        **identity.model_dump(),
+        "device_id": identity.device_id,
+        "device_name": None,
         "management_ip": management_ip,
+        "mac_address": None,
         "ssid": None,
         "vlan_id": None,
         "location": None,
+        "device_type": None,
     }
 
     try:

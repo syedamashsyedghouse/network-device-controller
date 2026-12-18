@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Plus, RefreshCw, Search } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { getDevices, registerDevice } from "../api/deviceApi";
 import DeviceTable from "../components/devices/DeviceTable";
 import RegisterDeviceForm from "../components/devices/RegisterDeviceForm";
@@ -8,12 +9,12 @@ import ErrorMessage from "../components/common/ErrorMessage";
 import EmptyState from "../components/common/EmptyState";
 
 export default function Devices() {
+  const navigate = useNavigate();
   const [devices, setDevices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [registrationOpen, setRegistrationOpen] = useState(false);
-  const [notification, setNotification] = useState("");
 
   async function load() {
     setLoading(true);
@@ -32,8 +33,11 @@ export default function Devices() {
 
   async function handleRegister(managementIp) {
     const response = await registerDevice(managementIp);
-    setNotification(response.message || "Device registered successfully.");
-    await load();
+    navigate(`/devices/${response.id}/config`, {
+      state: {
+        notice: `${response.message || "Device registered successfully."} Initial configuration is pending.`,
+      },
+    });
   }
 
   const filtered = useMemo(() => {
@@ -46,7 +50,6 @@ export default function Devices() {
 
   return (
     <div>
-      {notification && <div className="success-message" role="status">{notification}</div>}
       <section className="panel">
         <div className="panel-header device-toolbar">
           <div className="search-box">

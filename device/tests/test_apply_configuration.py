@@ -213,6 +213,17 @@ class ApplyConfigurationTests(unittest.TestCase):
         self.assertEqual(response.message, "Device is alive")
         self.assertEqual(self.read_device(), before)
 
+    def test_get_device_info_returns_identity_before_configuration(self):
+        response = self.service.GetDeviceInfo(
+            device_pb2.DeviceInfoRequest(requested_by="Controller"),
+            self.context
+        )
+
+        self.assertEqual(response.device_id, "device-1")
+        self.assertEqual(response.device_name, "")
+        self.assertEqual(response.mac_address, "")
+        self.assertIsNone(self.read_device()["device_name"])
+
 
 if __name__ == "__main__":
     unittest.main()

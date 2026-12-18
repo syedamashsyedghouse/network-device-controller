@@ -32,10 +32,6 @@ def get_device_info(device_ip: str):
 
         return {
             "device_id": response.device_id,
-            "device_name": response.device_name,
-            "management_ip": response.management_ip,
-            "mac_address": response.mac_address,
-            "device_type": response.device_type
         }
 
     finally:

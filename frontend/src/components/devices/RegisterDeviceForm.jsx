@@ -50,7 +50,7 @@ export default function RegisterDeviceForm({ open, onClose, onRegister }) {
             <button className="button secondary" type="button" onClick={onClose}>Cancel</button>
             <button className="button primary" type="submit" disabled={submitting}>
               <Plus size={17} />
-              {submitting ? "Registering..." : "Register Device"}
+              {submitting ? "Discovering Device..." : "Discover & Register"}
             </button>
           </div>
         </form>

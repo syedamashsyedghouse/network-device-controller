@@ -56,7 +56,21 @@ class DeviceOnboardingTests(unittest.TestCase):
         """)
         connection.execute("""
             INSERT INTO devices (device_id, device_name, management_ip)
-            VALUES ('legacy-device', 'Existing Device', '192.0.2.1')
+            VALUES (
+                'legacy-device',
+                'Existing Device',
+                '192.0.2.1'
+            )
+        """)
+        connection.execute("""
+            UPDATE devices
+            SET
+                mac_address = 'AA:BB:CC:DD:EE:FF',
+                ssid = 'Existing SSID',
+                vlan_id = 20,
+                location = 'Existing Location',
+                device_type = 'AP'
+            WHERE device_id = 'legacy-device'
         """)
         connection.commit()
         connection.close()
@@ -136,12 +150,21 @@ class DeviceOnboardingTests(unittest.TestCase):
         self.assertEqual(device["device_id"], "legacy-device")
         self.assertEqual(device["device_name"], "Existing Device")
         self.assertEqual(device["management_ip"], "192.0.2.1")
+        self.assertEqual(device["mac_address"], "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(device["ssid"], "Existing SSID")
+        self.assertEqual(device["vlan_id"], 20)
+        self.assertEqual(device["location"], "Existing Location")
+        self.assertEqual(device["device_type"], "AP")
         self.assertEqual(device["config_version"], 0)
         self.assertEqual(device["applied_config_version"], 0)
         self.assertEqual(device["config_sync_status"], "out_of_sync")
 
         connection = database.get_connection()
         try:
+            columns = {
+                row["name"]: row
+                for row in connection.execute("PRAGMA table_info(devices)")
+            }
             indexes = connection.execute(
                 "PRAGMA index_list(devices)"
             ).fetchall()
@@ -149,7 +172,7 @@ class DeviceOnboardingTests(unittest.TestCase):
                 tuple(
                     row["name"]
                     for row in connection.execute(
-                        f"PRAGMA index_info({index['name']})"
+                        f'PRAGMA index_info("{index["name"]}")'
                     )
                 )
                 for index in indexes
@@ -162,6 +185,145 @@ class DeviceOnboardingTests(unittest.TestCase):
         self.assertIn(("management_ip",), unique_columns)
         self.assertEqual(device["consecutive_failures"], 0)
         self.assertIsNone(device["last_seen"])
+        self.assertTrue(columns["device_id"]["notnull"])
+        self.assertTrue(columns["management_ip"]["notnull"])
+        self.assertFalse(columns["device_name"]["notnull"])
+        self.assertFalse(columns["mac_address"]["notnull"])
+        self.assertFalse(columns["ssid"]["notnull"])
+        self.assertFalse(columns["vlan_id"]["notnull"])
+        self.assertFalse(columns["location"]["notnull"])
+        self.assertFalse(columns["device_type"]["notnull"])
+
+    def test_migration_refuses_missing_legacy_identity_without_losing_data(self):
+        database_path = os.path.join(
+            self.temporary_directory.name,
+            "invalid-legacy.db"
+        )
+        connection = sqlite3.connect(database_path)
+        connection.execute("""
+            CREATE TABLE devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT UNIQUE,
+                management_ip TEXT UNIQUE
+            )
+        """)
+        connection.execute(
+            "INSERT INTO devices (device_id, management_ip) VALUES (NULL, NULL)"
+        )
+        connection.commit()
+        connection.close()
+
+        with patch.object(database, "DATABASE_PATH", database_path):
+            with self.assertRaisesRegex(RuntimeError, "missing identity"):
+                initialize_database()
+
+        connection = sqlite3.connect(database_path)
+        try:
+            row = connection.execute(
+                "SELECT device_id, management_ip FROM devices"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(row, (None, None))
+
+    def test_identity_migration_preserves_config_versions_and_monitoring_state(self):
+        database_path = os.path.join(
+            self.temporary_directory.name,
+            "configured-legacy.db"
+        )
+        connection = sqlite3.connect(database_path)
+        connection.execute("""
+            CREATE TABLE devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT UNIQUE,
+                device_name TEXT,
+                management_ip TEXT UNIQUE,
+                mac_address TEXT,
+                ssid TEXT,
+                vlan_id INTEGER,
+                location TEXT,
+                device_type TEXT,
+                status TEXT DEFAULT 'unknown',
+                config_version INTEGER NOT NULL DEFAULT 0,
+                applied_config_version INTEGER NOT NULL DEFAULT 0,
+                config_sync_status TEXT NOT NULL DEFAULT 'out_of_sync',
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                last_seen TEXT
+            )
+        """)
+        connection.execute(
+            """
+            INSERT INTO devices (
+                device_id, device_name, management_ip, mac_address, ssid,
+                vlan_id, location, device_type, status, config_version,
+                applied_config_version, config_sync_status,
+                consecutive_failures, last_seen
+            )
+            VALUES (
+                'configured-legacy', 'Legacy AP', '192.0.2.9',
+                'AA:BB:CC:DD:EE:FF', 'Legacy SSID', 30, 'Office', 'AP',
+                'online', 7, 6, 'out_of_sync', 1, '2026-01-02 03:04:05'
+            )
+            """
+        )
+        connection.commit()
+        connection.close()
+
+        with patch.object(database, "DATABASE_PATH", database_path):
+            initialize_database()
+            device = device_repository.get_device_by_id(1)
+
+        self.assertEqual(device["device_id"], "configured-legacy")
+        self.assertEqual(device["device_name"], "Legacy AP")
+        self.assertEqual(device["management_ip"], "192.0.2.9")
+        self.assertEqual(device["ssid"], "Legacy SSID")
+        self.assertEqual(device["config_version"], 7)
+        self.assertEqual(device["applied_config_version"], 6)
+        self.assertEqual(device["config_sync_status"], "out_of_sync")
+        self.assertEqual(device["status"], "online")
+        self.assertEqual(device["consecutive_failures"], 1)
+        self.assertEqual(device["last_seen"], "2026-01-02 03:04:05")
+
+    def test_onboarding_accepts_only_discovered_device_id(self):
+        with patch.object(
+            device_service.device_client,
+            "get_device_info",
+            return_value={"device_id": "unconfigured-device"}
+        ):
+            response = self.client.post(
+                "/api/devices",
+                json={"management_ip": "198.51.100.10"}
+            )
+        self.assertEqual(response.status_code, 200)
+        device = response.json()["device"]
+
+        self.assertEqual(device["device_id"], "unconfigured-device")
+        self.assertEqual(device["management_ip"], "198.51.100.10")
+        self.assertIsNone(device["device_name"])
+        self.assertIsNone(device["mac_address"])
+        self.assertIsNone(device["ssid"])
+        self.assertIsNone(device["vlan_id"])
+        self.assertIsNone(device["location"])
+        self.assertIsNone(device["device_type"])
+        self.assertEqual(device["config_version"], 0)
+        self.assertEqual(device["applied_config_version"], 0)
+        self.assertEqual(device["config_sync_status"], "out_of_sync")
+
+    def test_missing_or_empty_discovered_device_id_is_rejected(self):
+        for identity in ({}, {"device_id": None}, {"device_id": ""}, {"device_id": "  "}):
+            with self.subTest(identity=identity):
+                with patch.object(
+                    device_service.device_client,
+                    "get_device_info",
+                    return_value=identity
+                ):
+                    with self.assertRaises(HTTPException) as error:
+                        device_service.create_device(
+                            {"management_ip": "198.51.100.19"}
+                        )
+
+                self.assertEqual(error.exception.status_code, 502)
+                self.assertEqual(len(device_repository.get_all_devices()), 1)
 
     def test_onboarding_uses_request_ip_and_rejects_duplicate_identity(self):
         request = DeviceOnboardingRequest(
@@ -377,7 +539,7 @@ class DeviceOnboardingTests(unittest.TestCase):
             5
         )
 
-    def test_invalid_device_identity_does_not_register_device(self):
+    def test_invalid_configuration_fields_do_not_block_identity_discovery(self):
         identity = self.device_identity()
         identity["mac_address"] = "not-a-mac"
 
@@ -386,13 +548,13 @@ class DeviceOnboardingTests(unittest.TestCase):
             "get_device_info",
             return_value=identity
         ):
-            with self.assertRaises(HTTPException) as error:
-                device_service.create_device(
-                    {"management_ip": "198.51.100.25"}
-                )
+            result = device_service.create_device(
+                {"management_ip": "198.51.100.25"}
+            )
 
-        self.assertEqual(error.exception.status_code, 502)
-        self.assertEqual(len(device_repository.get_all_devices()), 1)
+        self.assertEqual(result["device"]["device_id"], "new-device")
+        self.assertIsNone(result["device"]["mac_address"])
+        self.assertEqual(len(device_repository.get_all_devices()), 2)
 
     def test_updates_keep_management_ip_and_track_configuration_ack(self):
         device = self.onboard("198.51.100.30")
@@ -705,6 +867,69 @@ class DeviceOnboardingTests(unittest.TestCase):
                 "config_version": 1,
             }
         )
+
+    def test_initial_configuration_for_unconfigured_device_syncs_and_matches_actual(self):
+        device = self.onboard(
+            "198.51.100.41",
+            identity={"device_id": "unconfigured-device"}
+        )
+        payload = self.config_payload(device)
+        actual_configuration = {
+            "device_name": payload["device_name"],
+            "mac_address": payload["mac_address"],
+            "ssid": payload["ssid"],
+            "vlan_id": payload["vlan_id"],
+            "location": payload["location"],
+            "device_type": payload["device_type"],
+            "config_version": 1,
+        }
+
+        with patch.object(
+            device_client,
+            "apply_device_configuration",
+            return_value={
+                "success": True,
+                "message": "Configuration applied successfully",
+                "applied_version": 1,
+            }
+        ), patch.object(
+            device_client,
+            "get_device_configuration",
+            return_value=actual_configuration
+        ):
+            update_response = self.client.put(
+                f"/api/devices/{device['id']}/config",
+                json=payload
+            )
+            actual_response = self.client.get(
+                f"/api/devices/{device['id']}/config/actual"
+            )
+
+        self.assertEqual(update_response.status_code, 200)
+        self.assertTrue(update_response.json()["delivery"]["success"])
+        self.assertEqual(update_response.json()["config"]["config_version"], 1)
+        self.assertEqual(
+            update_response.json()["config"]["applied_config_version"],
+            1
+        )
+        self.assertEqual(
+            update_response.json()["config"]["config_sync_status"],
+            "synced"
+        )
+        self.assertEqual(actual_response.status_code, 200)
+        for field in (
+            "device_name",
+            "mac_address",
+            "ssid",
+            "vlan_id",
+            "location",
+            "device_type",
+        ):
+            self.assertEqual(
+                update_response.json()["config"][field],
+                actual_response.json()[field]
+            )
+        self.assertEqual(actual_response.json()["config_version"], 1)
 
     def test_configuration_grpc_client_sends_all_fields_and_closes_channel(self):
         class FakeChannel:
@@ -1136,6 +1361,30 @@ class DeviceOnboardingTests(unittest.TestCase):
         self.assertEqual(device_service.ECHO_INTERVAL_SECONDS, 60)
         self.assertEqual(device_client.RPC_TIMEOUT_SECONDS, 5)
 
+    def test_unconfigured_device_is_monitored_by_discovered_identity(self):
+        device_repository.delete_device(1)
+        device = self.onboard(
+            "198.51.100.49",
+            identity={"device_id": "pending-config-device"}
+        )
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            return_value={
+                "device_id": "pending-config-device",
+                "message": "Device is alive",
+            }
+        ), redirect_stdout(StringIO()):
+            asyncio.run(device_service.monitor_devices_once())
+
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["status"], "online")
+        self.assertEqual(saved["consecutive_failures"], 0)
+        self.assertIsNotNone(saved["last_seen"])
+        self.assertIsNone(saved["device_name"])
+        self.assertIsNone(saved["device_type"])
+
     def test_monitoring_cycle_prints_consolidated_summary_for_all_devices(self):
         device_repository.delete_device(1)
         offline_device = self.onboard(
@@ -1244,7 +1493,7 @@ assert device["config_sync_status"] == "out_of_sync"
         update_model = DeviceUpdate(
             device_id=device["device_id"],
             device_name="Updated Device",
-            mac_address=device["mac_address"],
+            mac_address="AA:BB:CC:DD:EE:FF",
             ssid="Staff",
             vlan_id=100,
             location="Office",

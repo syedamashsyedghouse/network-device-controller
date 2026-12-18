@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, IPvAnyAddress
+from pydantic import BaseModel, Field, IPvAnyAddress, field_validator
 
 
 class DeviceOnboardingRequest(BaseModel):
@@ -7,11 +7,14 @@ class DeviceOnboardingRequest(BaseModel):
 
 class DeviceIdentity(BaseModel):
     device_id: str = Field(min_length=1, max_length=50)
-    device_name: str = Field(min_length=1, max_length=100)
-    mac_address: str = Field(
-        pattern=r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"
-    )
-    device_type: str = Field(min_length=1, max_length=50)
+
+    @field_validator("device_id")
+    @classmethod
+    def device_id_must_not_be_blank(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("device_id must not be blank")
+        return value
 
 
 class DeviceUpdate(BaseModel):
