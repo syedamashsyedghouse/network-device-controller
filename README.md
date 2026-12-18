@@ -21,7 +21,37 @@ A Dockerized network device controller and monitoring application.
 
 ## Running the Application
 
-Coming soon.
+### Backend
+
+Node.js is not required for the backend. With Python dependencies installed:
+
+```bash
+cd controller
+python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+The API is available at `http://localhost:8000`, with interactive documentation at
+`http://localhost:8000/docs`.
+
+### Frontend
+
+The React frontend requires Node.js 18 or newer.
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173`. Configure the backend origin in `frontend/.env` with:
+
+```text
+VITE_API_BASE_URL=http://localhost:8000
+```
+
+Use `npm run build` for a production build and `npm run preview` to serve the build locally.
+The frontend communicates directly with the existing `/api` FastAPI endpoints. FastAPI allows
+the local Vite origins `http://localhost:5173` and `http://127.0.0.1:5173` through CORS.
 
 ## Device onboarding and configuration versions
 
