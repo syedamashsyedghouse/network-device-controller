@@ -1,12 +1,12 @@
 export default function SummaryCard({ label, value, icon: Icon, tone }) {
   return (
-    <article className="summary-card">
+    <article className={`summary-card tone-${tone || "violet"}`}>
       <div>
-        <p>{label}</p>
+        <p className="summary-label">{label}</p>
         <strong>{value ?? 0}</strong>
       </div>
       {Icon && (
-        <div className={`summary-icon ${tone || ""}`}>
+        <div className="summary-icon">
           <Icon size={20} />
         </div>
       )}

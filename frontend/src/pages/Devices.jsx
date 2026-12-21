@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Plus, RefreshCw, Search } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { getDevices, registerDevice } from "../api/deviceApi";
+import PageHeading from "../components/common/PageHeading";
 import DeviceTable from "../components/devices/DeviceTable";
 import RegisterDeviceForm from "../components/devices/RegisterDeviceForm";
 import Loading from "../components/common/Loading";
@@ -36,6 +37,7 @@ export default function Devices() {
     navigate(`/devices/${response.id}/config`, {
       state: {
         notice: `${response.message || "Device registered successfully."} Initial configuration is pending.`,
+        initialConfiguration: true,
       },
     });
   }
@@ -49,9 +51,19 @@ export default function Devices() {
   }, [devices, query]);
 
   return (
-    <div>
-      <section className="panel">
-        <div className="panel-header device-toolbar">
+    <div className="devices-page">
+      <PageHeading
+        eyebrow="DEVICE INVENTORY"
+        title="Devices"
+        description="Discover, organize, and configure the hardware connected to your network."
+        actions={
+          <button className="button primary add-device-button" type="button" onClick={() => setRegistrationOpen(true)}>
+            <Plus size={17} />Add device
+          </button>
+        }
+      />
+      <section className="inventory-section">
+        <div className="inventory-toolbar">
           <div className="search-box">
             <Search size={17} />
             <input
@@ -60,28 +72,26 @@ export default function Devices() {
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
+            <span className="inventory-count">{devices.length}</span>
           </div>
           <div className="toolbar-actions">
-            <button className="button secondary" type="button" onClick={load} disabled={loading}>
+            <span className="inventory-caption">Registered devices</span>
+            <button className="icon-button refresh-button" type="button" onClick={load} disabled={loading} aria-label="Refresh devices" title="Refresh devices">
               <RefreshCw size={16} />
-              Refresh
-            </button>
-            <button className="button primary" type="button" onClick={() => setRegistrationOpen(true)}>
-              <Plus size={17} />
-              Register Device
             </button>
           </div>
         </div>
+        {error && <ErrorMessage message={error} />}
         {loading ? (
           <Loading label="Loading devices..." />
-        ) : error ? (
-          <ErrorMessage message={error} />
-        ) : devices.length === 0 ? (
-          <EmptyState title="No devices registered" description="Register a reachable device to begin monitoring." />
-        ) : filtered.length === 0 ? (
-          <EmptyState title="No matching devices" description="Try a different search term." />
-        ) : (
-          <DeviceTable devices={filtered} />
+        ) : error && !devices.length ? null : (
+          devices.length === 0 ? (
+            <EmptyState title="No devices registered" description="Register a reachable device to begin monitoring." />
+          ) : filtered.length === 0 ? (
+            <EmptyState title="No matching devices" description="Try a different search term." />
+          ) : (
+            <DeviceTable devices={filtered} />
+          )
         )}
       </section>
       <RegisterDeviceForm

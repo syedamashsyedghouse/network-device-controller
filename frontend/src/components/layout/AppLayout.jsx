@@ -1,14 +1,14 @@
-import Sidebar from "./Sidebar";
 import Header from "./Header";
 
-export default function AppLayout({ title, children }) {
+export default function AppLayout({ children }) {
   return (
     <div className="app-shell">
-      <Sidebar />
-      <div className="app-main">
-        <Header title={title} />
-        <main className="content">{children}</main>
-      </div>
+      <Header />
+      <main className="content">{children}</main>
+      <footer className="app-footer">
+        <span>Network Controller</span>
+        <span>Network operations workspace</span>
+      </footer>
     </div>
   );
 }
