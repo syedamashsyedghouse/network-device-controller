@@ -1,2 +1,2 @@
-grpcio
-grpcio-tools
+grpcio==1.80.1
+protobuf==6.33.6

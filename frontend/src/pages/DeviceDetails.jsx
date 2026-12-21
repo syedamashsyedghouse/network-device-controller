@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Clock3, MapPin, Network, Settings2 } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
-import { getDevice } from "../api/deviceApi";
+import { ArrowLeft, ArrowRight, Clock3, MapPin, Network, Settings2, Trash2 } from "lucide-react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { getDevice, getDeviceStatusHistory } from "../api/deviceApi";
 import PageHeading from "../components/common/PageHeading";
 import Loading from "../components/common/Loading";
 import ErrorMessage from "../components/common/ErrorMessage";
+import EmptyState from "../components/common/EmptyState";
+import DeleteDeviceDialog from "../components/devices/DeleteDeviceDialog";
 import StatusBadge from "../components/common/StatusBadge";
 import formatTimestamp from "../utils/formatTimestamp";
 
@@ -19,9 +21,23 @@ function Detail({ label, value }) {
 
 export default function DeviceDetails() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [device, setDevice] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState("");
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+
+  function handleDeleted(response) {
+    navigate("/devices", {
+      replace: true,
+      state: {
+        notice: response.message || `Device ${device.device_id} deleted successfully.`,
+      },
+    });
+  }
 
   useEffect(() => {
     let active = true;
@@ -41,6 +57,28 @@ export default function DeviceDetails() {
     return () => { active = false; };
   }, [id]);
 
+  useEffect(() => {
+    let active = true;
+    async function loadHistory() {
+      setHistoryLoading(true);
+      setHistoryError("");
+      try {
+        const data = await getDeviceStatusHistory(id);
+        if (active) setHistory(data.history || []);
+      } catch (requestError) {
+        if (active) {
+          setHistoryError(
+            requestError.userMessage || "Unable to load device status history.",
+          );
+        }
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    }
+    loadHistory();
+    return () => { active = false; };
+  }, [id]);
+
   if (loading) return <Loading label="Loading device details..." />;
   if (error) return <ErrorMessage message={error} />;
   if (!device) return <ErrorMessage message="Device not found." />;
@@ -55,6 +93,13 @@ export default function DeviceDetails() {
           <>
             <Link className="button secondary" to="/devices"><ArrowLeft size={16} />Devices</Link>
             <Link className="button primary" to={`/devices/${id}/config`}><Settings2 size={16} />Configure</Link>
+            <button
+              className="button danger"
+              type="button"
+              onClick={() => setDeleteDialogOpen(true)}
+            >
+              <Trash2 size={16} />Delete
+            </button>
           </>
         }
       />
@@ -91,6 +136,49 @@ export default function DeviceDetails() {
           <Detail label="Consecutive Failures" value={device.consecutive_failures} />
         </div>
       </section>
+      <section className="details-section status-history-section">
+        <div className="section-heading">
+          <div><p className="eyebrow">REACHABILITY</p><h2>Device Status History</h2></div>
+          {!historyLoading && !historyError && (
+            <span className="history-count">{history.length} recent {history.length === 1 ? "event" : "events"}</span>
+          )}
+        </div>
+        {historyLoading ? (
+          <Loading label="Loading status history..." />
+        ) : historyError ? (
+          <ErrorMessage message={historyError} />
+        ) : history.length === 0 ? (
+          <EmptyState
+            title="No status history yet"
+            description="Status changes from Echo monitoring will appear here."
+          />
+        ) : (
+          <ol className="status-history-list">
+            {history.map((event) => (
+              <li className="status-history-item" key={event.id}>
+                <div className="status-history-transition">
+                  {event.previous_status ? (
+                    <StatusBadge value={event.previous_status} />
+                  ) : (
+                    <span className="history-initial">Initial</span>
+                  )}
+                  <ArrowRight size={15} aria-hidden="true" />
+                  <StatusBadge value={event.new_status} />
+                </div>
+                <div className="status-history-meta">
+                  <time dateTime={event.changed_at}>{formatTimestamp(event.changed_at)}</time>
+                  {event.reason && <span>{event.reason}</span>}
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+      <DeleteDeviceDialog
+        device={deleteDialogOpen ? device : null}
+        onClose={() => setDeleteDialogOpen(false)}
+        onDeleted={handleDeleted}
+      />
     </div>
   );
 }

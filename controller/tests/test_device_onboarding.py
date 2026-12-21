@@ -144,6 +144,23 @@ class DeviceOnboardingTests(unittest.TestCase):
             "device_type": "AP",
         }
 
+    def set_desired_configuration(self, device, device_name="Updated Device"):
+        config = self.config_payload(device)
+        config["device_name"] = device_name
+        device_repository.update_device(device["id"], config)
+        return device_repository.get_device_by_id(device["id"])
+
+    def mark_configuration_synced(self, device):
+        desired = device_repository.get_device_by_id(device["id"])
+        return device_repository.record_applied_config_version(
+            device["id"],
+            desired["config_version"],
+        )
+
+    def run_monitoring_cycle(self):
+        with redirect_stdout(StringIO()):
+            asyncio.run(device_service.monitor_devices_once())
+
     def test_migration_preserves_existing_device_and_adds_sync_defaults(self):
         device = device_repository.get_device_by_id(1)
 
@@ -193,6 +210,21 @@ class DeviceOnboardingTests(unittest.TestCase):
         self.assertFalse(columns["vlan_id"]["notnull"])
         self.assertFalse(columns["location"]["notnull"])
         self.assertFalse(columns["device_type"]["notnull"])
+
+    def test_status_history_migration_backfills_existing_devices_once(self):
+        history = device_repository.get_device_status_history(1, 50, 0)
+        self.assertEqual(history["total"], 1)
+        self.assertIsNone(history["history"][0]["previous_status"])
+        self.assertEqual(history["history"][0]["new_status"], "unknown")
+
+        initialize_database()
+
+        history = device_repository.get_device_status_history(1, 50, 0)
+        self.assertEqual(history["total"], 1)
+        self.assertEqual(
+            history["history"][0]["reason"],
+            "Status history initialized from existing device record",
+        )
 
     def test_migration_refuses_missing_legacy_identity_without_losing_data(self):
         database_path = os.path.join(
@@ -1218,6 +1250,7 @@ class DeviceOnboardingTests(unittest.TestCase):
         device = self.onboard("198.51.100.41")
         device_repository.record_echo_failure(device["id"])
         device_repository.record_echo_failure(device["id"])
+        self.mark_configuration_synced(device)
         before = device_repository.get_device_by_id(device["id"])
 
         with patch.object(
@@ -1248,6 +1281,7 @@ class DeviceOnboardingTests(unittest.TestCase):
         device_repository.delete_device(1)
         device = self.onboard("198.51.100.42")
         device_repository.record_echo_success(device["id"])
+        self.mark_configuration_synced(device)
         sync_status = device_repository.get_device_by_id(
             device["id"]
         )["config_sync_status"]
@@ -1286,6 +1320,419 @@ class DeviceOnboardingTests(unittest.TestCase):
         self.assertEqual(saved["consecutive_failures"], 0)
         self.assertEqual(saved["config_sync_status"], sync_status)
 
+    def test_successful_echo_retries_and_records_out_of_sync_configuration(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.55")
+        desired = self.set_desired_configuration(device)
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            return_value={
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            },
+        ), patch.object(
+            device_client,
+            "apply_device_configuration",
+            return_value={
+                "success": True,
+                "message": "Configuration applied",
+                "applied_version": desired["config_version"],
+            },
+        ) as apply_configuration:
+            self.run_monitoring_cycle()
+
+        apply_configuration.assert_called_once_with(
+            device["management_ip"],
+            {
+                "device_name": desired["device_name"],
+                "mac_address": desired["mac_address"],
+                "ssid": desired["ssid"],
+                "vlan_id": desired["vlan_id"],
+                "location": desired["location"],
+                "device_type": desired["device_type"],
+                "config_version": desired["config_version"],
+            },
+        )
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["applied_config_version"], 1)
+        self.assertEqual(saved["config_sync_status"], "synced")
+
+    def test_successful_echo_does_not_retry_synced_configuration(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.56")
+        self.set_desired_configuration(device)
+        self.mark_configuration_synced(device)
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            return_value={
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            },
+        ), patch.object(
+            device_client,
+            "apply_device_configuration",
+        ) as apply_configuration:
+            self.run_monitoring_cycle()
+
+        apply_configuration.assert_not_called()
+
+    def test_failed_echo_does_not_retry_configuration(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.57")
+        self.set_desired_configuration(device)
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            side_effect=FakeRpcError(grpc.StatusCode.UNAVAILABLE),
+        ), patch.object(
+            device_client,
+            "apply_device_configuration",
+        ) as apply_configuration:
+            self.run_monitoring_cycle()
+
+        apply_configuration.assert_not_called()
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["config_sync_status"], "out_of_sync")
+
+    def test_retry_failure_stays_out_of_sync_and_next_echo_retries(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.58")
+        desired = self.set_desired_configuration(device)
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            return_value={
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            },
+        ), patch.object(
+            device_client,
+            "apply_device_configuration",
+            side_effect=[
+                FakeRpcError(grpc.StatusCode.UNAVAILABLE),
+                {
+                    "success": True,
+                    "message": "Configuration applied",
+                    "applied_version": desired["config_version"],
+                },
+            ],
+        ) as apply_configuration:
+            self.run_monitoring_cycle()
+            failed = device_repository.get_device_by_id(device["id"])
+            self.assertEqual(failed["config_sync_status"], "out_of_sync")
+            self.assertEqual(failed["applied_config_version"], 0)
+
+            self.run_monitoring_cycle()
+
+        self.assertEqual(apply_configuration.call_count, 2)
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["config_sync_status"], "synced")
+        self.assertEqual(saved["applied_config_version"], 1)
+
+    def test_retry_fetches_latest_configuration_after_echo(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.59")
+        self.set_desired_configuration(device, "First desired version")
+
+        def echo(_management_ip):
+            self.set_desired_configuration(device, "Latest desired version")
+            return {
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            }
+
+        def apply(_management_ip, config):
+            return {
+                "success": True,
+                "message": "Configuration applied",
+                "applied_version": config["config_version"],
+            }
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            side_effect=echo,
+        ), patch.object(
+            device_client,
+            "apply_device_configuration",
+            side_effect=apply,
+        ) as apply_configuration:
+            self.run_monitoring_cycle()
+
+        applied_config = apply_configuration.call_args.args[1]
+        self.assertEqual(applied_config["device_name"], "Latest desired version")
+        self.assertEqual(applied_config["config_version"], 2)
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["config_sync_status"], "synced")
+        self.assertEqual(saved["applied_config_version"], 2)
+
+    def test_older_retry_acknowledgment_leaves_newer_desired_version_out_of_sync(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.60")
+        self.set_desired_configuration(device, "Version one")
+
+        def apply(_management_ip, config):
+            self.set_desired_configuration(device, "Version two")
+            return {
+                "success": True,
+                "message": "Older configuration applied",
+                "applied_version": config["config_version"],
+            }
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            return_value={
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            },
+        ), patch.object(
+            device_client,
+            "apply_device_configuration",
+            side_effect=apply,
+        ):
+            self.run_monitoring_cycle()
+
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["config_version"], 2)
+        self.assertEqual(saved["applied_config_version"], 1)
+        self.assertEqual(saved["config_sync_status"], "out_of_sync")
+
+    def test_concurrent_monitoring_does_not_duplicate_configuration_retry(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.61")
+        desired = self.set_desired_configuration(device)
+        apply_started = threading.Event()
+        release_apply = threading.Event()
+
+        def apply(_management_ip, _config):
+            apply_started.set()
+            if not release_apply.wait(timeout=5):
+                raise TimeoutError("Test did not release configuration retry")
+            return {
+                "success": True,
+                "message": "Configuration applied",
+                "applied_version": desired["config_version"],
+            }
+
+        async def run_concurrent_cycles():
+            first = asyncio.create_task(device_service.monitor_devices_once())
+            self.assertTrue(await asyncio.to_thread(apply_started.wait, 2))
+            second = asyncio.create_task(device_service.monitor_devices_once())
+            try:
+                await asyncio.wait_for(second, timeout=2)
+            finally:
+                release_apply.set()
+            await first
+
+        try:
+            with patch.object(
+                device_client,
+                "echo_device",
+                return_value={
+                    "device_id": device["device_id"],
+                    "message": "Device is alive",
+                },
+            ), patch.object(
+                device_client,
+                "apply_device_configuration",
+                side_effect=apply,
+            ) as apply_configuration, redirect_stdout(StringIO()):
+                asyncio.run(run_concurrent_cycles())
+        finally:
+            release_apply.set()
+
+        self.assertEqual(apply_configuration.call_count, 1)
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["config_sync_status"], "synced")
+
+    def test_retry_failure_for_one_device_does_not_interrupt_other_devices(self):
+        device_repository.delete_device(1)
+        first = self.onboard(
+            "198.51.100.62",
+            self.device_identity("retry-failure-device"),
+        )
+        second = self.onboard(
+            "198.51.100.63",
+            self.device_identity("retry-success-device"),
+        )
+        self.set_desired_configuration(first)
+        self.set_desired_configuration(second)
+
+        def echo(management_ip):
+            device = first if management_ip == first["management_ip"] else second
+            return {
+                "device_id": device["device_id"],
+                "message": "Device is alive",
+            }
+
+        def apply(management_ip, config):
+            if management_ip == first["management_ip"]:
+                raise FakeRpcError(grpc.StatusCode.UNAVAILABLE)
+            return {
+                "success": True,
+                "message": "Configuration applied",
+                "applied_version": config["config_version"],
+            }
+
+        with patch.object(
+            device_client,
+            "echo_device",
+            side_effect=echo,
+        ), patch.object(
+            device_client,
+            "apply_device_configuration",
+            side_effect=apply,
+        ):
+            self.run_monitoring_cycle()
+
+        first_saved = device_repository.get_device_by_id(first["id"])
+        second_saved = device_repository.get_device_by_id(second["id"])
+        self.assertEqual(first_saved["config_sync_status"], "out_of_sync")
+        self.assertEqual(second_saved["config_sync_status"], "synced")
+
+    def test_status_history_tracks_echo_transitions_without_duplicates(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.51")
+        self.mark_configuration_synced(device)
+
+        def run_cycle(echo_result):
+            mock_options = (
+                {"side_effect": echo_result}
+                if isinstance(echo_result, BaseException)
+                else {"return_value": echo_result}
+            )
+            with patch.object(
+                device_client,
+                "echo_device",
+                **mock_options,
+            ):
+                with redirect_stdout(StringIO()):
+                    asyncio.run(device_service.monitor_devices_once())
+
+        run_cycle({
+            "device_id": device["device_id"],
+            "message": "Device is alive",
+        })
+        run_cycle(FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        run_cycle(FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        run_cycle(FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        run_cycle({
+            "device_id": device["device_id"],
+            "message": "Device is alive",
+        })
+
+        response = self.client.get(f"/api/devices/{device['id']}/history")
+        self.assertEqual(response.status_code, 200)
+        history = response.json()
+        self.assertEqual(history["total"], 4)
+        self.assertEqual(
+            [
+                (event["previous_status"], event["new_status"])
+                for event in history["history"]
+            ],
+            [
+                ("offline", "online"),
+                ("online", "offline"),
+                ("unknown", "online"),
+                (None, "unknown"),
+            ],
+        )
+        self.assertTrue(all(event["changed_at"] for event in history["history"]))
+        self.assertEqual(
+            history["history"][1]["reason"],
+            "Echo failed 2 consecutive times",
+        )
+
+        saved = device_repository.get_device_by_id(device["id"])
+        self.assertEqual(saved["status"], "online")
+        self.assertEqual(saved["consecutive_failures"], 0)
+        self.assertIsNotNone(saved["last_seen"])
+
+    def test_status_history_api_paginates_newest_first_and_validates_inputs(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.52")
+        device_repository.record_echo_success(device["id"])
+        device_repository.record_echo_failure(device["id"])
+        device_repository.record_echo_failure(device["id"])
+        device_repository.record_echo_success(device["id"])
+
+        all_events = self.client.get(
+            f"/api/devices/{device['id']}/history"
+        ).json()
+        self.assertEqual(all_events["total"], 4)
+        self.assertEqual(all_events["limit"], 50)
+        self.assertEqual(all_events["offset"], 0)
+        self.assertEqual(
+            [event["new_status"] for event in all_events["history"]],
+            ["online", "offline", "online", "unknown"],
+        )
+        page = self.client.get(
+            f"/api/devices/{device['id']}/history?limit=2&offset=1"
+        )
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(
+            [event["id"] for event in page.json()["history"]],
+            [event["id"] for event in all_events["history"][1:3]],
+        )
+
+        for query in ("limit=0", "limit=101", "offset=-1"):
+            with self.subTest(query=query):
+                response = self.client.get(
+                    f"/api/devices/{device['id']}/history?{query}"
+                )
+                self.assertEqual(response.status_code, 422)
+
+        missing = self.client.get("/api/devices/9999/history")
+        self.assertEqual(missing.status_code, 404)
+
+    def test_device_deletion_cascades_status_history(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.53")
+        device_repository.record_echo_success(device["id"])
+        self.assertGreater(
+            device_repository.get_device_status_history(
+                device["id"], 50, 0
+            )["total"],
+            0,
+        )
+
+        self.assertTrue(device_repository.delete_device(device["id"]))
+
+        connection = database.get_connection()
+        try:
+            history_count = connection.execute(
+                "SELECT COUNT(*) AS total FROM device_status_history"
+            ).fetchone()["total"]
+        finally:
+            connection.close()
+        self.assertEqual(history_count, 0)
+
+    def test_concurrent_echo_success_creates_one_status_transition(self):
+        device_repository.delete_device(1)
+        device = self.onboard("198.51.100.54")
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            list(executor.map(
+                device_repository.record_echo_success,
+                [device["id"]] * 8,
+            ))
+
+        history = device_repository.get_device_status_history(
+            device["id"], 50, 0
+        )
+        self.assertEqual(history["total"], 2)
+        self.assertEqual(
+            [event["new_status"] for event in history["history"]],
+            ["online", "unknown"],
+        )
+
     def test_echo_identity_mismatch_counts_as_failure(self):
         device_repository.delete_device(1)
         device = self.onboard("198.51.100.43")
@@ -1315,6 +1762,7 @@ class DeviceOnboardingTests(unittest.TestCase):
             "198.51.100.45",
             self.device_identity("second-device")
         )
+        self.mark_configuration_synced(second)
 
         def echo(management_ip):
             if management_ip == "198.51.100.44":
@@ -1338,6 +1786,7 @@ class DeviceOnboardingTests(unittest.TestCase):
     def test_monitor_lifespan_runs_initial_cycle_and_stops_cleanly(self):
         device_repository.delete_device(1)
         device = self.onboard("198.51.100.46")
+        self.mark_configuration_synced(device)
         echo_called = threading.Event()
 
         def echo(management_ip):
@@ -1375,9 +1824,18 @@ class DeviceOnboardingTests(unittest.TestCase):
                 "device_id": "pending-config-device",
                 "message": "Device is alive",
             }
-        ), redirect_stdout(StringIO()):
+        ), patch.object(
+            device_client,
+            "apply_device_configuration",
+            return_value={
+                "success": True,
+                "message": "Configuration applied",
+                "applied_version": 0,
+            },
+        ) as apply_configuration, redirect_stdout(StringIO()):
             asyncio.run(device_service.monitor_devices_once())
 
+        apply_configuration.assert_called_once()
         saved = device_repository.get_device_by_id(device["id"])
         self.assertEqual(saved["status"], "online")
         self.assertEqual(saved["consecutive_failures"], 0)
@@ -1395,6 +1853,7 @@ class DeviceOnboardingTests(unittest.TestCase):
             "198.51.100.48",
             self.device_identity("online-device")
         )
+        self.mark_configuration_synced(online_device)
         device_repository.record_echo_failure(offline_device["id"])
         device_repository.record_echo_failure(offline_device["id"])
 

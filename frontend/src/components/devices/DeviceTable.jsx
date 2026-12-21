@@ -1,9 +1,9 @@
 import { Link } from "react-router-dom";
-import { ArrowUpRight, Settings2 } from "lucide-react";
+import { ArrowUpRight, Settings2, Trash2 } from "lucide-react";
 import StatusBadge from "../common/StatusBadge";
 import formatTimestamp from "../../utils/formatTimestamp";
 
-export default function DeviceTable({ devices }) {
+export default function DeviceTable({ devices, onDelete }) {
   return (
     <div className="table-wrap devices-table-wrap">
       <table>
@@ -14,7 +14,7 @@ export default function DeviceTable({ devices }) {
             <th>Health</th>
             <th>Configuration</th>
             <th>Last seen</th>
-            <th className="actions-column">Open</th>
+            <th className="actions-column">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -31,9 +31,20 @@ export default function DeviceTable({ devices }) {
               <td><StatusBadge value={device.config_sync_status} type="sync" /></td>
               <td><span className="table-timestamp">{formatTimestamp(device.last_seen)}</span></td>
               <td className="actions-column">
-                <Link className="icon-button" to={`/devices/${device.id}/config`} title="Open device configuration" aria-label={`Configure ${device.device_id}`}>
-                  <ArrowUpRight size={17} />
-                </Link>
+                <div className="device-row-actions">
+                  <Link className="icon-button" to={`/devices/${device.id}/config`} title="Open device configuration" aria-label={`Configure ${device.device_id}`}>
+                    <ArrowUpRight size={17} />
+                  </Link>
+                  <button
+                    className="icon-button delete-device-action"
+                    type="button"
+                    onClick={() => onDelete(device)}
+                    title={`Delete ${device.device_id}`}
+                    aria-label={`Delete ${device.device_id}`}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
               </td>
             </tr>
           ))}

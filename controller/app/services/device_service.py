@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sqlite3
+import threading
 from datetime import datetime
 
 from fastapi import HTTPException
@@ -10,9 +11,12 @@ from pydantic import ValidationError
 from app.database import device_repository
 from app.grpc_client import device_client
 from app.models.device import DeviceIdentity
+from app.settings import settings
 
 logger = logging.getLogger(__name__)
-ECHO_INTERVAL_SECONDS = 60
+ECHO_INTERVAL_SECONDS = settings.monitor_interval_seconds
+_configuration_retry_locks = {}
+_configuration_retry_locks_guard = threading.Lock()
 
 
 def get_all_devices():
@@ -96,6 +100,22 @@ def get_device_by_id(device_id):
         return None
 
     return device
+
+
+def get_device_status_history(device_id, limit, offset):
+    history = device_repository.get_device_status_history(
+        device_id,
+        limit,
+        offset,
+    )
+    if history is None:
+        return None
+
+    return {
+        **history,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 def update_device(device_id,device):
@@ -309,6 +329,119 @@ def _record_echo_failure(device):
         logger.warning("Device %s is now offline", device["device_id"])
 
 
+def _get_configuration_retry_lock(device_id):
+    with _configuration_retry_locks_guard:
+        return _configuration_retry_locks.setdefault(
+            device_id,
+            threading.Lock(),
+        )
+
+
+def _retry_unsynced_configuration(device_id):
+    retry_lock = _get_configuration_retry_lock(device_id)
+    if not retry_lock.acquire(blocking=False):
+        logger.debug(
+            "Skipping configuration retry for device row %s; "
+            "a retry is already in progress",
+            device_id,
+        )
+        return
+
+    try:
+        device = device_repository.get_device_by_id(device_id)
+        if device is None or device["config_sync_status"] != "out_of_sync":
+            return
+
+        desired_config = {
+            key: device[key]
+            for key in (
+                "device_name",
+                "mac_address",
+                "ssid",
+                "vlan_id",
+                "location",
+                "device_type",
+                "config_version",
+            )
+        }
+
+        try:
+            response = device_client.apply_device_configuration(
+                device["management_ip"],
+                desired_config,
+            )
+        except RpcError as error:
+            status_code = error.code()
+            details = error.details() if hasattr(error, "details") else str(error)
+            logger.warning(
+                "Automatic configuration retry failed for device %s (%s): %s",
+                device["device_id"],
+                status_code.name if status_code else "UNKNOWN",
+                details,
+            )
+            return
+        except Exception:
+            logger.exception(
+                "Automatic configuration retry failed for device %s",
+                device["device_id"],
+            )
+            return
+
+        if not response["success"]:
+            logger.warning(
+                "Automatic configuration retry was rejected by device %s: %s",
+                device["device_id"],
+                response.get("message") or "Device rejected the configuration",
+            )
+            return
+
+        if response["applied_version"] != desired_config["config_version"]:
+            logger.warning(
+                "Automatic configuration retry for device %s acknowledged "
+                "version %s instead of desired version %s",
+                device["device_id"],
+                response["applied_version"],
+                desired_config["config_version"],
+            )
+            return
+
+        acknowledgment = record_applied_config_version(
+            device_id,
+            response["applied_version"],
+        )
+        if acknowledgment != device_repository.ConfigAckResult.RECORDED:
+            logger.warning(
+                "Automatic configuration retry acknowledgement for device %s "
+                "was not accepted: %s",
+                device["device_id"],
+                acknowledgment.value,
+            )
+            return
+
+        latest_device = device_repository.get_device_by_id(device_id)
+        if latest_device and latest_device["config_sync_status"] == "synced":
+            logger.info(
+                "Automatically synchronized configuration for device %s "
+                "at version %s",
+                device["device_id"],
+                response["applied_version"],
+            )
+        else:
+            logger.info(
+                "Applied configuration version %s for device %s; "
+                "a newer desired version remains out of sync",
+                response["applied_version"],
+                device["device_id"],
+            )
+    except Exception:
+        logger.exception(
+            "Could not complete automatic configuration retry for device row %s",
+            device_id,
+        )
+    finally:
+        retry_lock.release()
+
+
 def _print_monitoring_summary(devices, echo_results):
     try:
         latest_devices = device_repository.get_all_devices()
@@ -424,6 +557,10 @@ async def monitor_devices_once():
         logger.info("Echo succeeded for device %s", device["device_id"])
         if result["previous_status"] == "offline":
             logger.info("Device %s has recovered and is online", device["device_id"])
+        await asyncio.to_thread(
+            _retry_unsynced_configuration,
+            device["id"],
+        )
 
     _print_monitoring_summary(devices, echo_results)
     logger.info("Completed Echo monitoring cycle")

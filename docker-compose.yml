@@ -22,10 +22,13 @@ services:
 
   controller:
     build:
-      context: ./controller
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: controller/Dockerfile
     environment:
       CONTROLLER_DATABASE_PATH: /data/controller.db
+      CONTROLLER_DEVICE_GRPC_PORT: ${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}
+      CONTROLLER_ECHO_TIMEOUT_SECONDS: ${CONTROLLER_ECHO_TIMEOUT_SECONDS:-5}
+      CONTROLLER_MONITOR_INTERVAL_SECONDS: ${CONTROLLER_MONITOR_INTERVAL_SECONDS:-60}
     ports:
       - "8000:8000"
     volumes:
@@ -36,12 +39,13 @@ services:
 
   device-001:
     build:
-      context: ./device
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: device/Dockerfile
     environment:
       DEVICE_ID: device-001
+      DEVICE_GRPC_PORT: ${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}
     expose:
-      - "8080"
+      - "${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}"
     volumes:
       - device-001-data:/data
     networks:
@@ -50,12 +54,13 @@ services:
 
   device-002:
     build:
-      context: ./device
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: device/Dockerfile
     environment:
       DEVICE_ID: device-002
+      DEVICE_GRPC_PORT: ${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}
     expose:
-      - "8080"
+      - "${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}"
     volumes:
       - device-002-data:/data
     networks:
@@ -64,12 +69,13 @@ services:
 
   device-003:
     build:
-      context: ./device
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: device/Dockerfile
     environment:
       DEVICE_ID: device-003
+      DEVICE_GRPC_PORT: ${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}
     expose:
-      - "8080"
+      - "${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}"
     volumes:
       - device-003-data:/data
     networks:
@@ -78,17 +84,33 @@ services:
 
   device-004:
     build:
-      context: ./device
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: device/Dockerfile
     environment:
       DEVICE_ID: device-004
+      DEVICE_GRPC_PORT: ${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}
     expose:
-      - "8080"
+      - "${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}"
     volumes:
       - device-004-data:/data
     networks:
       network-controller-net:
         ipv4_address: 172.28.0.14
+
+  device-005:
+    build:
+      context: .
+      dockerfile: device/Dockerfile
+    environment:
+      DEVICE_ID: device-005
+      DEVICE_GRPC_PORT: ${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}
+    expose:
+      - "${DEVICE_GRPC_PORT:-${CONTROLLER_DEVICE_GRPC_PORT:-8080}}"
+    volumes:
+      - device-005-data:/data
+    networks:
+      network-controller-net:
+        ipv4_address: 172.28.0.15
 
 volumes:
   controller-data:
@@ -96,6 +118,7 @@ volumes:
   device-002-data:
   device-003-data:
   device-004-data:
+  device-005-data:
 
 networks:
   network-controller-net:

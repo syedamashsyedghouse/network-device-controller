@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from app.services import device_service
 from app.models.device import (
     DeviceConfigUpdate,
@@ -29,6 +29,25 @@ def get_device_by_id(device_id: int):
             detail="Device not found"
         )
     return device
+
+
+@router.get("/devices/{device_id}/history")
+def get_device_status_history(
+    device_id: int,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    history = device_service.get_device_status_history(
+        device_id,
+        limit,
+        offset,
+    )
+    if history is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Device not found"
+        )
+    return history
 
 
 @router.put("/devices/{device_id}")

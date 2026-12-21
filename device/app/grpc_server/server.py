@@ -4,6 +4,7 @@ from concurrent import futures
 
 from app.grpc_server import device_pb2_grpc
 from app.grpc_server.device_service import DeviceService
+from app.settings import settings
 
 
 def serve():
@@ -17,10 +18,10 @@ def serve():
         server
     )
 
-    server.add_insecure_port("[::]:8080")
+    server.add_insecure_port(f"[::]:{settings.grpc_port}")
 
     server.start()
 
-    print("Device gRPC server started on port 8080")
+    print(f"Device gRPC server started on port {settings.grpc_port}")
 
     server.wait_for_termination()

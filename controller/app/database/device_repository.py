@@ -16,6 +16,7 @@ def create_device(device):
     connection = get_connection()
 
     try:
+        connection.execute("BEGIN IMMEDIATE")
         cursor = connection.execute(
             """
             INSERT INTO devices (
@@ -47,6 +48,18 @@ def create_device(device):
                 0,
                 0,
                 "out_of_sync"
+            )
+        )
+        connection.execute(
+            """
+            INSERT INTO device_status_history (
+                device_id, previous_status, new_status, reason
+            )
+            VALUES (?, NULL, 'unknown', ?)
+            """,
+            (
+                device["device_id"],
+                "Device registered with initial status unknown",
             )
         )
 
@@ -117,6 +130,18 @@ def record_echo_success(device_id):
             """,
             (device_id,)
         )
+        if previous["status"] != "online":
+            connection.execute(
+                """
+                INSERT INTO device_status_history (
+                    device_id, previous_status, new_status, reason
+                )
+                SELECT device_id, ?, 'online', 'Echo response received'
+                FROM devices
+                WHERE id = ?
+                """,
+                (previous["status"], device_id)
+            )
         connection.commit()
 
         return {
@@ -167,12 +192,68 @@ def record_echo_failure(device_id):
             """,
             (status, failure_count, device_id)
         )
+        if previous["status"] != status:
+            connection.execute(
+                """
+                INSERT INTO device_status_history (
+                    device_id, previous_status, new_status, reason
+                )
+                SELECT device_id, ?, ?, ?
+                FROM devices
+                WHERE id = ?
+                """,
+                (
+                    previous["status"],
+                    status,
+                    f"Echo failed {failure_count} consecutive times",
+                    device_id,
+                )
+            )
         connection.commit()
 
         return {
             "previous_status": previous["status"],
             "status": status,
             "consecutive_failures": failure_count,
+        }
+
+    finally:
+        connection.close()
+
+
+def get_device_status_history(device_id, limit, offset):
+    connection = get_connection()
+
+    try:
+        device = connection.execute(
+            "SELECT device_id FROM devices WHERE id = ?",
+            (device_id,)
+        ).fetchone()
+        if device is None:
+            return None
+
+        total = connection.execute(
+            """
+            SELECT COUNT(*) AS total
+            FROM device_status_history
+            WHERE device_id = ?
+            """,
+            (device["device_id"],)
+        ).fetchone()["total"]
+        rows = connection.execute(
+            """
+            SELECT id, previous_status, new_status, changed_at, reason
+            FROM device_status_history
+            WHERE device_id = ?
+            ORDER BY changed_at DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (device["device_id"], limit, offset)
+        ).fetchall()
+        return {
+            "device_id": device["device_id"],
+            "total": total,
+            "history": [dict(row) for row in rows],
         }
 
     finally:

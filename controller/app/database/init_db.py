@@ -210,6 +210,37 @@ def initialize_database():
                 )
 
         _migrate_identity_constraints(connection)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS device_status_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL
+                    REFERENCES devices(device_id) ON DELETE CASCADE,
+                previous_status TEXT,
+                new_status TEXT NOT NULL,
+                changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                reason TEXT
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_device_status_history_device_changed
+            ON device_status_history (device_id, changed_at DESC, id DESC)
+        """)
+        connection.execute("""
+            INSERT INTO device_status_history (
+                device_id, previous_status, new_status, reason
+            )
+            SELECT
+                device_id,
+                NULL,
+                COALESCE(NULLIF(status, ''), 'unknown'),
+                'Status history initialized from existing device record'
+            FROM devices
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM device_status_history
+                WHERE device_status_history.device_id = devices.device_id
+            )
+        """)
         connection.commit()
     except Exception:
         connection.rollback()

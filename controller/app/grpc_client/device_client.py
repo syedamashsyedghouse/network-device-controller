@@ -4,6 +4,7 @@ import grpc
 
 from app.grpc_client import device_pb2
 from app.grpc_client import device_pb2_grpc
+from app.settings import settings
 
 RPC_TIMEOUT_SECONDS = 5
 
@@ -15,7 +16,9 @@ def _create_channel(device_ip: str):
     except ValueError:
         target_ip = device_ip
 
-    return grpc.insecure_channel(f"{target_ip}:8080")
+    return grpc.insecure_channel(
+        f"{target_ip}:{settings.device_grpc_port}"
+    )
 
 
 def get_device_info(device_ip: str):
@@ -105,7 +108,7 @@ def echo_device(device_ip: str):
             device_pb2.EchoRequest(
                 message="Controller health check"
             ),
-            timeout=RPC_TIMEOUT_SECONDS
+            timeout=settings.echo_timeout_seconds
         )
 
         if not response.device_id.strip() or not response.message.strip():
