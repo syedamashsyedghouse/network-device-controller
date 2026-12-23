@@ -17,11 +17,13 @@ flowchart LR
     Device2["Device 002<br/>gRPC :8080"]
     Device3["Device 003<br/>gRPC :8080"]
     Device4["Device 004<br/>gRPC :8080"]
+    Device5["Device 005<br/>gRPC :8080"]
     ControllerDB[("Controller SQLite")]
     DB1[("Device 001 SQLite")]
     DB2[("Device 002 SQLite")]
     DB3[("Device 003 SQLite")]
     DB4[("Device 004 SQLite")]
+    DB5[("Device 005 SQLite")]
 
     Browser -->|"HTTP :5173"| Frontend
     Frontend -->|"/api and /healthz proxy"| Controller
@@ -29,11 +31,13 @@ flowchart LR
     Controller -->|"gRPC :8080"| Device2
     Controller -->|"gRPC :8080"| Device3
     Controller -->|"gRPC :8080"| Device4
+    Controller -->|"gRPC :8080"| Device5
     Controller --- ControllerDB
     Device1 --- DB1
     Device2 --- DB2
     Device3 --- DB3
     Device4 --- DB4
+    Device5 --- DB5
 ```
 
 The frontend provides the dashboard, device list, details, configuration
@@ -45,7 +49,7 @@ configuration, and uses the generated Protocol Buffer gRPC client to discover,
 configure, and monitor Devices. Each Device runs an independent gRPC server
 and stores its applied configuration in its own SQLite database.
 
-Docker Compose builds and runs the six application services on a shared bridge
+Docker Compose builds and runs seven application services on a shared bridge
 network and mounts persistent volumes for all five databases.
 
 ## Technology Stack
@@ -184,12 +188,15 @@ configuration operation. Duplicate identity or IP returns HTTP 409, unreachable
 devices return HTTP 502, and gRPC timeouts return HTTP 504. Failed discovery
 does not create a record.
 
-Configuration requests include the discovered `device_id` and the six
-configuration properties. The configuration endpoint returns configuration
-state and a `delivery` result. A successful Controller save does not by itself
-mean delivery succeeded; inspect `delivery.success` and the synchronization
-status. If delivery fails, the desired configuration remains stored and the
-Device remains out of sync. Automatic configuration retries are not implemented.
+The configuration REST request includes the discovered `device_id` and the six
+configuration properties. The Controller sends those properties and a
+configuration version to the Device over gRPC; the target Device is selected
+using its stored management IP. The endpoint returns configuration state and
+a `delivery` result. A successful Controller save does not by itself mean
+delivery succeeded; inspect `delivery.success` and the synchronization status.
+If delivery fails, the desired configuration remains stored and the Device
+remains out of sync. When a later health check succeeds, the Controller
+automatically retries delivery for an out-of-sync Device.
 
 Interactive API documentation is available at
 [`http://localhost:8000/docs`](http://localhost:8000/docs).
@@ -233,12 +240,12 @@ Database paths:
 | Each Device | `device.db` in the Device working directory | `/data/device.db` via `DEVICE_DATABASE_PATH` |
 
 Compose mounts separate named volumes: `controller-data`, `device-001-data`,
-`device-002-data`, `device-003-data`, and `device-004-data`. Normal
-`docker compose down` preserves these volumes.
+`device-002-data`, `device-003-data`, `device-004-data`, and
+`device-005-data`. Normal `docker compose down` preserves these volumes.
 
 ## Docker Deployment
 
-The Compose application contains six services:
+The Compose application contains seven services:
 
 | Service | Container port | Host port | Compose network address |
 |---|---:|---:|---|
@@ -248,6 +255,7 @@ The Compose application contains six services:
 | `device-002` | gRPC `8080` | Not published | `172.28.0.12` |
 | `device-003` | gRPC `8080` | Not published | `172.28.0.13` |
 | `device-004` | gRPC `8080` | Not published | `172.28.0.14` |
+| `device-005` | gRPC `8080` | Not published | `172.28.0.15` |
 
 All services attach to the `network-controller-net` bridge using subnet
 `172.28.0.0/24`. The Controller reaches Devices at their internal IP and port
@@ -336,12 +344,12 @@ cd ../device
 python -m unittest discover -s tests -v
 ```
 
-The frontend currently defines `dev`, `build`, and `preview` npm scripts, but
-does not define a separate automated test script. Run its production build with:
+Run the frontend tests and production build with:
 
 ```bash
 cd frontend
 npm ci
+npm run test:run
 npm run build
 ```
 
