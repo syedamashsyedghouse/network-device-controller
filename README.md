@@ -60,10 +60,9 @@ Watch the complete demonstration of the Network Device Controller,
 including device onboarding, configuration, gRPC communication,
 monitoring, and Docker deployment.
 
-<video src="./media/network-device-controller-demo.mp4" controls muted width="800">
-  Your browser does not support embedded videos.
-  <a href="./media/network-device-controller-demo.mp4">Watch Project Demo</a>
-</video>
+[![Watch the Network Device Controller demo](./media/network-device-controller-demo-thumbnail.jpg)](./media/network-device-controller-demo.mp4)
+
+**[Watch Project Demo](./media/network-device-controller-demo.mp4)**
 
 ## Technology Stack
 
