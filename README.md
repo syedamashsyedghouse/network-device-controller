@@ -52,6 +52,16 @@ and stores its applied configuration in its own SQLite database.
 Docker Compose builds and runs seven application services on a shared bridge
 network and mounts persistent volumes for all five databases.
 
+## Project Demonstration
+
+### Application Demo
+
+Watch the complete demonstration of the Network Device Controller,
+including device onboarding, configuration, gRPC communication,
+monitoring, and Docker deployment.
+
+[Watch Project Demo](media/network-device-controller-demo.mp4)
+
 ## Technology Stack
 
 - Python (the Docker images use Python 3.11), FastAPI, Uvicorn, and Pydantic
